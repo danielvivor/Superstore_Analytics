@@ -12,7 +12,6 @@ Portfolio project demonstrating:
 """
 
 import streamlit as st
-import pandas as pd
 
 from src.data_processing import (
     load_data,
@@ -57,6 +56,46 @@ df = get_data()
 
 
 # ==========================================================
+# SIDEBAR FILTERS
+# ==========================================================
+
+st.sidebar.header("Filters")
+
+regions = sorted(df["region"].dropna().unique())
+categories = sorted(df["category"].dropna().unique())
+
+selected_regions = st.sidebar.multiselect(
+    "Region",
+    options=regions,
+    default=regions
+)
+
+selected_categories = st.sidebar.multiselect(
+    "Category",
+    options=categories,
+    default=categories
+)
+
+discount_min, discount_max = st.sidebar.slider(
+    "Discount Range",
+    min_value=0.0,
+    max_value=1.0,
+    value=(0.0, 1.0),
+    step=0.05
+)
+
+filtered_df = df[
+    df["region"].isin(selected_regions)
+    & df["category"].isin(selected_categories)
+    & df["discount"].between(discount_min, discount_max)
+]
+
+if filtered_df.empty:
+    st.warning("No orders match the selected filters. Adjust your filter criteria.")
+    st.stop()
+
+
+# ==========================================================
 # PAGE HEADER
 # ==========================================================
 
@@ -79,14 +118,14 @@ st.divider()
 
 st.header("Executive Summary")
 
-total_sales = df["sales"].sum()
+total_sales = filtered_df["sales"].sum()
 
-total_profit = df["profit"].sum()
+total_profit = filtered_df["profit"].sum()
 
-total_orders = df["order_id"].nunique()
+total_orders = filtered_df["order_id"].nunique()
 
 avg_discount = (
-    df["discount"].mean() * 100
+    filtered_df["discount"].mean() * 100
 )
 
 col1, col2, col3, col4 = st.columns(4)
@@ -125,7 +164,7 @@ st.divider()
 st.header("Regional Performance")
 
 regional_performance = (
-    df.groupby("region")
+    filtered_df.groupby("region")
     .agg(
         total_sales=("sales", "sum"),
         total_profit=("profit", "sum")
@@ -158,7 +197,7 @@ st.divider()
 st.header("Category Performance")
 
 category_summary = (
-    df.groupby("category")
+    filtered_df.groupby("category")
     .agg(
         total_sales=("sales", "sum"),
         total_profit=("profit", "sum")
@@ -191,7 +230,7 @@ st.divider()
 st.header("Discount vs Profitability")
 
 discount_analysis = analyze_discount_bands(
-    df
+    filtered_df
 )
 
 fig = plot_discount_band_profitability(
@@ -213,7 +252,7 @@ st.divider()
 
 st.header("Customer Overview")
 
-customer_df = customer_metrics(df)
+customer_df = customer_metrics(filtered_df)
 
 customer_summary = (
     customer_df[
