@@ -68,6 +68,11 @@ def clean_data(df):
     for col in string_cols:
         df[col] = df[col].astype(str).str.strip()
 
+    # Strip whitespace on text columns while preserving missing values
+    string_cols = df.select_dtypes(include=["object", "string"]).columns
+    for col in string_cols:
+        if col != "postal_code":
+            df[col] = df[col].str.strip()
 
     # 7. Numeric Type enforcement
     numeric_cols = ["sales", "profit", "quantity", "discount"]
