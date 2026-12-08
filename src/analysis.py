@@ -150,8 +150,8 @@ def analyze_discount_bands(df):
 
 def find_profitability_threshold(df):
     """
-    Find the lowest discount level where
-    cumulative profit becomes negative.
+    Find the lowest discount level where total profit
+    at that discount tier becomes negative.
     """
 
     summary = (
@@ -207,7 +207,7 @@ def high_discount_losses(
 
 
 # ..........................
-# Opertional Analysis
+# Operational Analysis
 # ..........................
 
 def shipping_performance(df):
