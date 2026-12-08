@@ -53,6 +53,15 @@ def clean_data(df):
     # 5. Handle missing text values (Fill before converting to str to avoid "nan" strings)
     df["postal_code"] = df["postal_code"].fillna("Unknown")
 
+    # Clean postal_code safely without ".0" suffixes on numeric values
+    postal_num = pd.to_numeric(df["postal_code"], errors="coerce")
+    df["postal_code"] = (
+    postal_num.dropna().astype("Int64").astype(str)
+    .reindex(df.index)
+    .fillna(df["postal_code"].astype("string").str.strip())
+    .replace({"": pd.NA, "nan": pd.NA, "None": pd.NA})
+    .fillna("Unknown")
+    )
 
     # 6. Strip whitespace from all text/string data rows
     string_cols = df.select_dtypes(include=['object']).columns
