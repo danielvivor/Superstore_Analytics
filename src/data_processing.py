@@ -97,7 +97,7 @@ def validate_data(df):
     print(f"Negative shipping records: {len(negative_shipping)}")
 
     print("\n////////////////////////")
-    print("Summary Ststistics")
+    print("Summary Statistics")
     print(df[["sales", "profit", "quantity", "discount", "days_to_ship"]].describe())
 
 if __name__ == "__main__":
