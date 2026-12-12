@@ -16,6 +16,7 @@ a row is an ORDER LINE, an ORDER is a distinct order_id, and profit margin
 is sum(profit) / sum(sales), never an average of line-level margins.
 """
 
+import numpy as np
 import pandas as pd
 
 NUMERIC_COLS = [
@@ -556,7 +557,6 @@ def correlation_with_ci(
     effect_size labels |r| as negligible (<0.1), small (<0.3),
     medium (<0.5) or large.
     """
-    import numpy as np
     from scipy import stats
 
     data = pd.concat([x, y], axis=1).dropna()
@@ -693,6 +693,239 @@ def high_discount_losses(
         )
         .reset_index()
     )
+
+
+# .....................................
+# Group comparison (regions, segments, ...)
+# .....................................
+
+def bootstrap_margin_ci(
+    df,
+    group,
+    n_boot=1000,
+    confidence=0.95,
+    seed=42
+):
+    """
+    Bootstrap confidence interval for profit margin within each group.
+
+    Order lines are resampled with replacement inside each group and the
+    margin sum(profit) / sum(sales) * 100 is recomputed each time. This
+    treats lines as independent, so intervals are somewhat optimistic.
+
+    Returns one row per group with margin_pct, ci_low, ci_high and n.
+    """
+    rng = np.random.default_rng(seed)
+
+    lower = (1 - confidence) / 2 * 100
+    upper = (1 + confidence) / 2 * 100
+
+    rows = []
+
+    for name, part in df.groupby(group):
+
+        sales = part["sales"].to_numpy()
+        profit = part["profit"].to_numpy()
+        n = len(part)
+
+        picks = rng.integers(0, n, size=(n_boot, n))
+
+        margins = profit[picks].sum(axis=1) / sales[picks].sum(axis=1) * 100
+        low, high = np.percentile(margins, [lower, upper])
+
+        rows.append(
+            {
+                group: name,
+                "n": n,
+                "margin_pct": profit.sum() / sales.sum() * 100,
+                "ci_low": low,
+                "ci_high": high
+            }
+        )
+
+    return pd.DataFrame(rows).set_index(group)
+
+
+def kruskal_effect(df, group, value="profit"):
+    """
+    Kruskal-Wallis test with an effect size.
+
+    Compares the distribution of ``value`` across the groups in ``group``.
+    Effect size is epsilon-squared, H / (n - 1), labelled with the common
+    conventions: <0.01 negligible, <0.06 small, <0.14 medium, else large.
+
+    Returns a dict: statistic, p_value, n, groups, epsilon_squared,
+    effect_size.
+    """
+    from scipy import stats
+
+    samples = [
+        part[value].dropna().to_numpy()
+        for _, part in df.groupby(group)
+    ]
+
+    statistic, p_value = stats.kruskal(*samples)
+
+    n = sum(len(sample) for sample in samples)
+    epsilon_squared = statistic / (n - 1)
+
+    if epsilon_squared < 0.01:
+        label = "negligible"
+    elif epsilon_squared < 0.06:
+        label = "small"
+    elif epsilon_squared < 0.14:
+        label = "medium"
+    else:
+        label = "large"
+
+    return {
+        "statistic": float(statistic),
+        "p_value": float(p_value),
+        "n": n,
+        "groups": len(samples),
+        "epsilon_squared": float(epsilon_squared),
+        "effect_size": label
+    }
+
+
+def dunn_posthoc(
+    df,
+    group,
+    value="profit",
+    adjust="holm"
+):
+    """
+    Dunn's post-hoc test after a Kruskal-Wallis test, with tie correction.
+
+    Every pair of groups is compared on mean rank. A positive z means
+    group_1 has higher values (higher mean rank) than group_2.
+
+    Parameters
+    ----------
+    adjust : {'holm', 'bonferroni', 'none'}
+        Multiple-comparison correction applied to the p-values.
+
+    Returns
+    -------
+    pd.DataFrame with group_1, group_2, mean_rank_diff, z, p_value,
+    p_adjusted and significant (p_adjusted < 0.05).
+    """
+    from scipy import stats
+
+    data = df[[group, value]].dropna().copy()
+    data["rank"] = stats.rankdata(data[value])
+
+    total = len(data)
+
+    _, tie_counts = np.unique(data[value], return_counts=True)
+    tie_term = (tie_counts ** 3 - tie_counts).sum()
+
+    variance = total * (total + 1) / 12 - tie_term / (12 * (total - 1))
+
+    mean_rank = data.groupby(group)["rank"].mean()
+    sizes = data.groupby(group).size()
+
+    names = list(mean_rank.index)
+
+    rows = []
+
+    for i, first in enumerate(names):
+        for second in names[i + 1:]:
+
+            diff = mean_rank[first] - mean_rank[second]
+            se = np.sqrt(variance * (1 / sizes[first] + 1 / sizes[second]))
+            z = diff / se
+
+            rows.append(
+                {
+                    "group_1": first,
+                    "group_2": second,
+                    "mean_rank_diff": diff,
+                    "z": z,
+                    "p_value": 2 * stats.norm.sf(abs(z))
+                }
+            )
+
+    result = pd.DataFrame(rows)
+
+    p = result["p_value"].to_numpy()
+    m = len(p)
+
+    if adjust == "holm":
+        adjusted = np.empty(m)
+        running = 0.0
+
+        for position, index in enumerate(np.argsort(p)):
+            running = max(running, (m - position) * p[index])
+            adjusted[index] = min(1.0, running)
+
+    elif adjust == "bonferroni":
+        adjusted = np.minimum(1.0, p * m)
+
+    elif adjust == "none":
+        adjusted = p
+
+    else:
+        raise ValueError("adjust must be 'holm', 'bonferroni' or 'none'")
+
+    result["p_adjusted"] = adjusted
+    result["significant"] = result["p_adjusted"] < 0.05
+
+    return result
+
+
+def mix_rate_decomposition(df, group="region", mix="category"):
+    """
+    Split each group's margin gap versus the company into a MIX effect and
+    a RATE effect.
+
+    - margin_at_company_mix: the margin the group would earn if its sales
+      were spread across ``mix`` values exactly like the company's, keeping
+      its own margin within each value.
+    - mix_effect_pp = actual margin - margin_at_company_mix
+      (gap explained by selling a different product mix)
+    - rate_effect_pp = margin_at_company_mix - company margin
+      (gap explained by earning more or less within the same products)
+    - gap_pp = mix_effect_pp + rate_effect_pp = actual - company margin
+
+    Where a group sells nothing in a ``mix`` value, the company margin for
+    that value is used.
+    """
+    sales = df.pivot_table(
+        index=group, columns=mix, values="sales",
+        aggfunc="sum", fill_value=0
+    )
+    profit = df.pivot_table(
+        index=group, columns=mix, values="profit",
+        aggfunc="sum", fill_value=0
+    )
+
+    company_sales = sales.sum()
+    company_profit = profit.sum()
+
+    weights = company_sales / company_sales.sum()
+    company_mix_margin = company_profit / company_sales
+    company_margin = company_profit.sum() / company_sales.sum()
+
+    group_margin = profit.div(sales.where(sales > 0))
+    group_margin = group_margin.apply(
+        lambda column: column.fillna(company_mix_margin[column.name])
+    )
+
+    actual = profit.sum(axis=1) / sales.sum(axis=1)
+    at_company_mix = (group_margin * weights).sum(axis=1)
+
+    result = pd.DataFrame(
+        {
+            "margin_pct": actual * 100,
+            "margin_at_company_mix_pct": at_company_mix * 100,
+            "mix_effect_pp": (actual - at_company_mix) * 100,
+            "rate_effect_pp": (at_company_mix - company_margin) * 100,
+            "gap_pp": (actual - company_margin) * 100
+        }
+    )
+
+    return result.sort_values("gap_pp")
 
 
 # ..........................
