@@ -371,77 +371,289 @@ def inspect_discount_intervals(
     return results
 
 
+DISCOUNT_BINS = [-0.001, 0.00, 0.20, 0.32, 0.50, 1.00]
+
+DISCOUNT_LABELS = [
+    "0% (No Discount)",
+    "1-20% (Low)",
+    "21-32% (Moderate)",
+    "33-50% (High)",
+    ">50% (Aggressive)"
+]
+
+
 def analyze_discount_bands(df):
     """
     Create business-friendly discount tiers and
-    summarise profitability by discount level.
+    summarise profitability by discount band.
+
+    Besides totals and averages, reports the median profit (robust to the
+    heavy skew in profit), the band margin (sum(profit) / sum(sales)) and
+    the share of order lines that lose money.
     """
-
-    bins = [
-        -0.001,
-        0.00,
-        0.20,
-        0.32,
-        0.50,
-        1.00
-    ]
-
-    labels = [
-        "0% (No Discount)",
-        "1-20% (Low)",
-        "21-32% (Moderate)",
-        "33-50% (High)",
-        ">50% (Aggressive)"
-    ]
 
     temp = df.copy()
 
     temp["discount_band"] = pd.cut(
         temp["discount"],
-        bins=bins,
-        labels=labels
+        bins=DISCOUNT_BINS,
+        labels=DISCOUNT_LABELS
     )
 
-    return (
+    table = (
         temp.groupby(
             "discount_band",
             observed=False
         )
         .agg(
+            order_lines=("profit", "size"),
+            order_count=("order_id", "nunique"),
             total_sales=("sales", "sum"),
             average_sales=("sales", "mean"),
             total_profit=("profit", "sum"),
             average_profit=("profit", "mean"),
-            order_count=("order_id", "nunique")
+            median_profit=("profit", "median"),
+            loss_lines=("profit", lambda s: (s < 0).sum())
         )
         .reset_index()
     )
 
+    table["profit_margin_pct"] = (
+        table["total_profit"] / table["total_sales"] * 100
+    )
+
+    table["loss_making_share_pct"] = (
+        table["loss_lines"] / table["order_lines"] * 100
+    )
+
+    return table.drop(columns="loss_lines")
+
+
+def profit_by_discount_level(df):
+    """
+    Profitability at each exact discount value found in the data.
+
+    Returns one row per discount level (ascending), with order lines,
+    totals, average and median profit, margin (sum(profit) / sum(sales)),
+    the share of loss-making lines, and average sales and quantity per line.
+    """
+
+    table = (
+        df.groupby("discount")
+        .agg(
+            order_lines=("profit", "size"),
+            total_sales=("sales", "sum"),
+            total_profit=("profit", "sum"),
+            average_profit=("profit", "mean"),
+            median_profit=("profit", "median"),
+            average_sales=("sales", "mean"),
+            average_quantity=("quantity", "mean"),
+            loss_lines=("profit", lambda s: (s < 0).sum())
+        )
+    )
+
+    table["profit_margin_pct"] = (
+        table["total_profit"] / table["total_sales"] * 100
+    )
+
+    table["loss_making_share_pct"] = (
+        table["loss_lines"] / table["order_lines"] * 100
+    )
+
+    return table.drop(columns="loss_lines")
+
+
+def _first_persistent_negative(totals):
+    """
+    Given total profit per level (any order), return the lowest level from
+    which total profit is negative at that level AND at every higher level.
+    Returns None if the highest level is not negative.
+    """
+
+    totals = totals.sort_index()
+
+    start = None
+
+    for level in reversed(list(totals.index)):
+        if totals[level] < 0:
+            start = level
+        else:
+            break
+
+    return start
+
+
+def discount_threshold(df):
+    """
+    Profitability deterioration threshold (BRD definition): the lowest
+    discount level at which total profit is negative and stays negative
+    at all higher levels.
+
+    Returns
+    -------
+    dict with keys
+        threshold_level : float or None
+        last_level_before : the highest discount level below the threshold
+            (the last level that was not part of the persistent losses)
+        isolated_negative_levels : levels below the threshold whose total
+            profit is negative but which are followed by recovery
+        threshold_band : the same idea applied to the discount bands
+    """
+
+    level_totals = df.groupby("discount")["profit"].sum().sort_index()
+
+    threshold = _first_persistent_negative(level_totals)
+
+    if threshold is None:
+        last_before = None
+        isolated = []
+    else:
+        below = level_totals[level_totals.index < threshold]
+        last_before = below.index.max() if len(below) else None
+        isolated = below[below < 0].index.tolist()
+
+    band_totals = (
+        analyze_discount_bands(df)
+        .set_index("discount_band")["total_profit"]
+    )
+
+    return {
+        "threshold_level": (float(threshold) if threshold is not None else None),
+        "last_level_before": (float(last_before) if last_before is not None else None),
+        "isolated_negative_levels": isolated,
+        "threshold_band": _first_persistent_negative(band_totals)
+    }
+
 
 def find_profitability_threshold(df):
     """
-    Find the lowest discount level where total profit
-    at that discount tier becomes negative.
-
-    NOTE: to be revised in Notebook 02 to match the BRD definition
-    (negative at this level AND at every higher level).
+    Lowest discount level at which total profit is negative and stays
+    negative at all higher levels (BRD definition). None if there is none.
     """
 
-    summary = (
-        df.groupby("discount")["profit"]
-        .sum()
-        .reset_index()
+    return discount_threshold(df)["threshold_level"]
+
+
+def correlation_with_ci(
+    x,
+    y,
+    method="spearman",
+    confidence=0.95
+):
+    """
+    Correlation with p-value, confidence interval and an effect-size label.
+
+    Parameters
+    ----------
+    method : str
+        'spearman' (default, robust to skew) or 'pearson'.
+
+    Returns
+    -------
+    dict with coefficient, p_value, ci_low, ci_high, n, effect_size.
+    The interval uses the Fisher z-transform; for Spearman the standard
+    error is 1.06 / sqrt(n - 3) (Fieller, Hartley and Pearson).
+    effect_size labels |r| as negligible (<0.1), small (<0.3),
+    medium (<0.5) or large.
+    """
+    import numpy as np
+    from scipy import stats
+
+    data = pd.concat([x, y], axis=1).dropna()
+    n = len(data)
+
+    empty = {
+        "coefficient": float("nan"),
+        "p_value": float("nan"),
+        "ci_low": float("nan"),
+        "ci_high": float("nan"),
+        "n": n,
+        "effect_size": "n/a"
+    }
+
+    first, second = data.iloc[:, 0], data.iloc[:, 1]
+
+    if n < 4 or first.nunique() < 2 or second.nunique() < 2:
+        return empty
+
+    if method == "spearman":
+        r, p = stats.spearmanr(first, second)
+        se = 1.06 / np.sqrt(n - 3)
+    elif method == "pearson":
+        r, p = stats.pearsonr(first, second)
+        se = 1.0 / np.sqrt(n - 3)
+    else:
+        raise ValueError("method must be 'spearman' or 'pearson'")
+
+    z = np.arctanh(np.clip(r, -0.999999, 0.999999))
+    critical = stats.norm.ppf(0.5 + confidence / 2)
+
+    strength = abs(r)
+
+    if strength < 0.1:
+        label = "negligible"
+    elif strength < 0.3:
+        label = "small"
+    elif strength < 0.5:
+        label = "medium"
+    else:
+        label = "large"
+
+    return {
+        "coefficient": float(r),
+        "p_value": float(p),
+        "ci_low": float(np.tanh(z - critical * se)),
+        "ci_high": float(np.tanh(z + critical * se)),
+        "n": n,
+        "effect_size": label
+    }
+
+
+def discount_profit_by_group(
+    df,
+    group="sub_category",
+    high_discount_from=0.30
+):
+    """
+    Compare low- and high-discount performance within each group.
+
+    Lines with discount >= high_discount_from count as high-discount.
+    Showing the split inside each group (e.g. sub-category) separates the
+    discount effect from product mix.
+
+    Returns one row per group, sorted by profit from high-discount lines
+    (largest loss first), with the within-group Spearman correlation
+    between discount and profit.
+    """
+
+    rows = []
+
+    for name, part in df.groupby(group):
+
+        high = part[part["discount"] >= high_discount_from]
+        low = part[part["discount"] < high_discount_from]
+
+        rows.append(
+            {
+                group: name,
+                "order_lines": len(part),
+                "average_discount": part["discount"].mean(),
+                "high_discount_share_pct": len(high) / len(part) * 100,
+                "profit_low_discount": low["profit"].sum(),
+                "profit_high_discount": high["profit"].sum(),
+                "margin_low_discount_pct": profit_margin(low),
+                "margin_high_discount_pct": profit_margin(high),
+                "spearman_discount_profit": correlation_with_ci(
+                    part["discount"], part["profit"]
+                )["coefficient"]
+            }
+        )
+
+    return (
+        pd.DataFrame(rows)
+        .set_index(group)
+        .sort_values("profit_high_discount")
     )
-
-    loss_thresholds = summary.loc[
-        summary["profit"] < 0,
-        "discount"
-    ]
-
-    if not loss_thresholds.empty:
-        return loss_thresholds.min()
-
-    return None
 
 
 def high_discount_losses(
@@ -451,6 +663,10 @@ def high_discount_losses(
     """
     Identify products receiving high discounts
     while generating losses.
+
+    Only order lines with discount >= discount_threshold AND profit < 0
+    are counted. This is a view of where high-discount losses sit, not the
+    BRD's "consistently loss-making product" list (see Notebook 04).
     """
 
     losses = df[
