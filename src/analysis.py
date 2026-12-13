@@ -942,6 +942,9 @@ def _holm_adjust(p_values):
     return adjusted
 
 
+holm_adjust = _holm_adjust
+
+
 def bootstrap_mean_ci(
     df,
     group,
@@ -1056,6 +1059,180 @@ def compare_group_correlations(
     result["significant"] = result["p_adjusted"] < 0.05
 
     return result
+
+
+def _correlation_label(r):
+    """Effect-size label for a correlation: |r| <0.1, <0.3, <0.5, else."""
+    strength = abs(r)
+
+    if strength < 0.1:
+        return "negligible"
+    if strength < 0.3:
+        return "small"
+    if strength < 0.5:
+        return "medium"
+    return "large"
+
+
+def partial_spearman(df, x, y, controls, confidence=0.95):
+    """
+    Spearman-type correlation between x and y after removing the effect of
+    categorical controls.
+
+    x and y are converted to ranks, each is regressed on dummy variables
+    for the ``controls`` columns, and the residuals are correlated. This
+    asks: within groups defined by the controls, do higher x go with higher
+    (or lower) y?
+
+    The interval and p-value use a normal approximation with standard error
+    1.06 / sqrt(n - k - 3), where k is the number of dummy variables.
+
+    Returns a dict: coefficient, p_value, ci_low, ci_high, n, controls
+    (number of dummy variables), effect_size.
+    """
+    from scipy import stats
+
+    data = df[[x, y] + list(controls)].dropna()
+
+    dummies = pd.get_dummies(data[list(controls)], drop_first=True, dtype=float)
+    design = np.column_stack([np.ones(len(data)), dummies.to_numpy()])
+
+    def residuals(values):
+        beta = np.linalg.lstsq(design, values, rcond=None)[0]
+        return values - design @ beta
+
+    rank_x = residuals(data[x].rank().to_numpy(dtype=float))
+    rank_y = residuals(data[y].rank().to_numpy(dtype=float))
+
+    r = float(np.corrcoef(rank_x, rank_y)[0, 1])
+
+    n = len(data)
+    k = design.shape[1] - 1
+
+    se = 1.06 / np.sqrt(n - k - 3)
+    z = np.arctanh(np.clip(r, -0.999999, 0.999999))
+    critical = stats.norm.ppf(0.5 + confidence / 2)
+
+    return {
+        "coefficient": r,
+        "p_value": float(2 * stats.norm.sf(abs(z) / se)),
+        "ci_low": float(np.tanh(z - critical * se)),
+        "ci_high": float(np.tanh(z + critical * se)),
+        "n": n,
+        "controls": k,
+        "effect_size": _correlation_label(r)
+    }
+
+
+def ols_robust(
+    df,
+    outcome,
+    numeric=(),
+    categorical=(),
+    cluster=None,
+    confidence=0.95
+):
+    """
+    Ordinary least squares with robust standard errors, using numpy only.
+
+    Parameters
+    ----------
+    outcome : str
+        Numeric column to explain.
+    numeric : list of str
+        Numeric predictors, entered as they are.
+    categorical : list of str
+        Categorical predictors, entered as dummy variables with the first
+        category (in category order, else alphabetical) as the baseline.
+    cluster : str, optional
+        Column identifying clusters (e.g. customer_id). With it, standard
+        errors are cluster-robust and allow lines of one cluster to be
+        correlated; without it, heteroskedasticity-robust (HC1) errors are
+        used. Inference uses a t distribution with (clusters - 1) degrees
+        of freedom when clustered.
+
+    Returns
+    -------
+    (table, info). table has coef, std_err, t, p_value, ci_low, ci_high per
+    term; info has n, r_squared, clusters and k (number of terms).
+    """
+    from scipy import stats
+
+    columns = [outcome] + list(numeric) + list(categorical)
+
+    if cluster is not None:
+        columns.append(cluster)
+
+    data = df[columns].dropna()
+
+    parts = [data[list(numeric)].astype(float)] if len(numeric) else []
+
+    if len(categorical):
+        parts.append(
+            pd.get_dummies(
+                data[list(categorical)], drop_first=True, dtype=float
+            )
+        )
+
+    X = pd.concat(parts, axis=1) if parts else pd.DataFrame(index=data.index)
+    X.insert(0, "const", 1.0)
+
+    design = X.to_numpy()
+    y = data[outcome].to_numpy(dtype=float)
+
+    n, k = design.shape
+
+    beta = np.linalg.lstsq(design, y, rcond=None)[0]
+    resid = y - design @ beta
+
+    bread = np.linalg.pinv(design.T @ design)
+
+    scores = design * resid[:, None]
+
+    if cluster is None:
+        meat = scores.T @ scores
+        covariance = bread @ meat @ bread * n / (n - k)
+        dof = n - k
+        clusters = None
+    else:
+        cluster_sums = pd.DataFrame(scores).groupby(
+            data[cluster].to_numpy()
+        ).sum().to_numpy()
+        clusters = cluster_sums.shape[0]
+        meat = cluster_sums.T @ cluster_sums
+        covariance = (
+            bread @ meat @ bread
+            * clusters / (clusters - 1) * (n - 1) / (n - k)
+        )
+        dof = clusters - 1
+
+    std_err = np.sqrt(np.diag(covariance))
+    t_values = beta / std_err
+    p_values = 2 * stats.t.sf(np.abs(t_values), dof)
+    critical = stats.t.ppf(0.5 + confidence / 2, dof)
+
+    table = pd.DataFrame(
+        {
+            "coef": beta,
+            "std_err": std_err,
+            "t": t_values,
+            "p_value": p_values,
+            "ci_low": beta - critical * std_err,
+            "ci_high": beta + critical * std_err
+        },
+        index=X.columns
+    )
+
+    total = ((y - y.mean()) ** 2).sum()
+
+    info = {
+        "n": n,
+        "k": k,
+        "clusters": clusters,
+        "r_squared": float(1 - (resid ** 2).sum() / total) if total > 0 else float("nan")
+    }
+
+    return table, info
 
 
 # .....................................
