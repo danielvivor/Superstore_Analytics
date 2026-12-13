@@ -1537,3 +1537,131 @@ def customer_metrics(df):
         )
         .reset_index()
     )
+
+
+def signed_log(values):
+    """
+    Log transform that keeps the sign: sign(x) * log(1 + |x|).
+
+    Used for variables that are heavily skewed but can be negative
+    (such as customer profit), where a plain log is undefined.
+    """
+    values = np.asarray(values, dtype=float)
+
+    return np.sign(values) * np.log1p(np.abs(values))
+
+
+def customer_rfm(df, reference_date=None):
+    """
+    Customer-level RFM table (one row per customer_id).
+
+    Core features
+    -------------
+    recency_days    : days from the customer's last order to the reference
+                      date (smaller is more recent)
+    frequency       : number of distinct orders
+    monetary_sales  : total sales
+    monetary_profit : total profit
+
+    Descriptive columns (not meant for clustering) include segment, lines,
+    quantity, tenure_days, average_order_value, profit_margin_pct
+    (sum(profit) / sum(sales)), average_discount and
+    loss_making_share_pct (share of the customer's lines with profit < 0).
+
+    Parameters
+    ----------
+    reference_date : Timestamp, optional
+        Fixed "today" for recency. Defaults to the day after the last
+        order in the data, so results do not change with the run date.
+    """
+    if reference_date is None:
+        reference_date = df["order_date"].max() + pd.Timedelta(days=1)
+
+    table = df.groupby("customer_id").agg(
+        segment=("segment", "first"),
+        first_order=("order_date", "min"),
+        last_order=("order_date", "max"),
+        frequency=("order_id", "nunique"),
+        lines=("profit", "size"),
+        quantity=("quantity", "sum"),
+        monetary_sales=("sales", "sum"),
+        monetary_profit=("profit", "sum"),
+        average_discount=("discount", "mean"),
+        loss_lines=("profit", lambda s: (s < 0).sum())
+    )
+
+    table["recency_days"] = (reference_date - table["last_order"]).dt.days
+    table["tenure_days"] = (table["last_order"] - table["first_order"]).dt.days
+    table["average_order_value"] = table["monetary_sales"] / table["frequency"]
+    table["profit_margin_pct"] = (
+        table["monetary_profit"] / table["monetary_sales"] * 100
+    )
+    table["loss_making_share_pct"] = table["loss_lines"] / table["lines"] * 100
+
+    return table.drop(columns=["loss_lines", "first_order", "last_order"])
+
+
+def name_clusters(
+    z_means,
+    mean_profit,
+    value_cut=0.75,
+    recency_cut=0.75,
+    low_cut=-0.5
+):
+    """
+    Give behavioural clusters readable names using fixed rules.
+
+    Parameters
+    ----------
+    z_means : DataFrame
+        One row per cluster; columns recency_days, frequency,
+        monetary_sales, monetary_profit holding the cluster's mean in
+        standardised (z-score) units.
+    mean_profit : Series
+        Mean total profit per customer in each cluster, in currency.
+
+    Rules, applied in this order (cut-offs are working assumptions):
+    1. mean profit below zero                      -> Loss-making
+    2. value >= value_cut and recency <= 0         -> Champions
+    3. value >= value_cut and recency >= recency_cut -> High-value, lapsing
+    4. recency >= recency_cut                      -> Lapsed
+    5. value <= low_cut                            -> Low-value
+    6. otherwise                                   -> Core
+    where value is the mean z-score of frequency, monetary_sales and
+    monetary_profit.
+
+    Returns a Series of names indexed by cluster. Duplicate names get the
+    cluster number appended so every name is unique.
+    """
+    value = z_means[["frequency", "monetary_sales", "monetary_profit"]].mean(axis=1)
+
+    names = {}
+
+    for cluster in z_means.index:
+        recency = z_means.loc[cluster, "recency_days"]
+
+        if mean_profit[cluster] < 0:
+            name = "Loss-making"
+        elif value[cluster] >= value_cut and recency <= 0:
+            name = "Champions"
+        elif value[cluster] >= value_cut and recency >= recency_cut:
+            name = "High-value, lapsing"
+        elif recency >= recency_cut:
+            name = "Lapsed"
+        elif value[cluster] <= low_cut:
+            name = "Low-value"
+        else:
+            name = "Core"
+
+        names[cluster] = name
+
+    counts = pd.Series(names).value_counts()
+
+    return pd.Series(
+        {
+            cluster: (
+                name if counts[name] == 1 else f"{name} (cluster {cluster})"
+            )
+            for cluster, name in names.items()
+        }
+    )
