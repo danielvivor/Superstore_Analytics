@@ -99,3 +99,90 @@ def regression_metrics(y_true, y_pred):
         "mae": float(mean_absolute_error(y_true, y_pred)),
         "r2": float(r2_score(y_true, y_pred))
     }
+
+
+def stratified_grouped_split(
+    y,
+    groups,
+    test_size=0.2,
+    seed=42
+):
+    """
+    Train/test split that is stratified on ``y`` and keeps every group
+    (default use: order) on one side.
+
+    Implemented with StratifiedGroupKFold: with k = round(1 / test_size)
+    folds, the first fold is the test set, so the test share is about
+    1 / k. Returns (train_positions, test_positions).
+    """
+    from sklearn.model_selection import StratifiedGroupKFold
+
+    folds = max(2, int(round(1 / test_size)))
+
+    splitter = StratifiedGroupKFold(
+        n_splits=folds, shuffle=True, random_state=seed
+    )
+
+    positions = np.arange(len(y))
+
+    train_idx, test_idx = next(splitter.split(positions, y, groups=groups))
+
+    return train_idx, test_idx
+
+
+def choose_threshold(y_true, scores, min_precision=0.60):
+    """
+    Pick a decision threshold for the positive class from predicted scores.
+
+    Rule: among thresholds whose precision is at least ``min_precision``,
+    take the one with the highest F1. If none reaches that precision, take
+    the threshold with the highest F1 overall.
+
+    Use out-of-fold scores from the training data, never the test set.
+
+    Returns (threshold, precision_target_met).
+    """
+    from sklearn.metrics import precision_recall_curve
+
+    precision, recall, thresholds = precision_recall_curve(y_true, scores)
+
+    precision, recall = precision[:-1], recall[:-1]
+
+    f1 = 2 * precision * recall / (precision + recall + 1e-12)
+
+    acceptable = precision >= min_precision
+
+    if acceptable.any():
+        index = int(np.argmax(np.where(acceptable, f1, -1)))
+        return float(thresholds[index]), True
+
+    return float(thresholds[int(np.argmax(f1))]), False
+
+
+def loss_class_metrics(y_true, scores, threshold):
+    """
+    Metrics for the positive (loss-making) class at a given threshold.
+
+    precision, recall and f1 refer to the positive class. pr_auc
+    (average precision) and roc_auc do not depend on the threshold.
+    flagged_pct is the share of all lines predicted positive.
+    """
+    from sklearn.metrics import (
+        average_precision_score,
+        f1_score,
+        precision_score,
+        recall_score,
+        roc_auc_score
+    )
+
+    predicted = (np.asarray(scores) >= threshold).astype(int)
+
+    return {
+        "threshold": float(threshold),
+        "precision": float(precision_score(y_true, predicted, zero_division=0)),
+        "recall": float(recall_score(y_true, predicted, zero_division=0)),
+        "f1": float(f1_score(y_true, predicted, zero_division=0)),
+        "pr_auc": float(average_precision_score(y_true, scores)),
+        "roc_auc": float(roc_auc_score(y_true, scores)),
+        "flagged_pct": float(predicted.mean() * 100)
+    }
