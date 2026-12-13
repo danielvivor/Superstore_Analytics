@@ -1268,6 +1268,36 @@ def loss_concentration(products):
 # Operational Analysis
 # ..........................
 
+def order_table(df):
+    """
+    One row per order (distinct order_id).
+
+    Ship mode, ship date and shipping time are order-level attributes, so
+    tests about shipping should use this table rather than order lines:
+    lines of the same order share them and are not independent.
+
+    Columns: order_date, ship_mode, region, segment, days_to_ship, lines,
+    sales, profit, average_discount, is_loss_making_order (profit < 0).
+    Attributes that are constant within an order are taken from its first
+    line.
+    """
+    table = df.groupby("order_id").agg(
+        order_date=("order_date", "first"),
+        ship_mode=("ship_mode", "first"),
+        region=("region", "first"),
+        segment=("segment", "first"),
+        days_to_ship=("days_to_ship", "first"),
+        lines=("profit", "size"),
+        sales=("sales", "sum"),
+        profit=("profit", "sum"),
+        average_discount=("discount", "mean")
+    )
+
+    table["is_loss_making_order"] = table["profit"] < 0
+
+    return table
+
+
 def shipping_performance(df):
     """
     Shipping duration summary statistics.
