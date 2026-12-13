@@ -928,6 +928,136 @@ def mix_rate_decomposition(df, group="region", mix="category"):
     return result.sort_values("gap_pp")
 
 
+def _holm_adjust(p_values):
+    """Holm-adjusted p-values for an array-like of raw p-values."""
+    p = np.asarray(p_values, dtype=float)
+    m = len(p)
+    adjusted = np.empty(m)
+    running = 0.0
+
+    for position, index in enumerate(np.argsort(p)):
+        running = max(running, (m - position) * p[index])
+        adjusted[index] = min(1.0, running)
+
+    return adjusted
+
+
+def bootstrap_mean_ci(
+    df,
+    group,
+    column,
+    n_boot=1000,
+    confidence=0.95,
+    seed=42
+):
+    """
+    Bootstrap confidence interval for the mean of ``column`` within each
+    group. Rows are resampled with replacement inside each group, so pass a
+    table at the level you want to resample (e.g. one row per customer).
+
+    Returns one row per group with n, mean, median, ci_low, ci_high.
+    """
+    rng = np.random.default_rng(seed)
+
+    lower = (1 - confidence) / 2 * 100
+    upper = (1 + confidence) / 2 * 100
+
+    rows = []
+
+    for name, part in df.groupby(group):
+
+        values = part[column].to_numpy()
+        n = len(values)
+
+        picks = rng.integers(0, n, size=(n_boot, n))
+        means = values[picks].mean(axis=1)
+
+        low, high = np.percentile(means, [lower, upper])
+
+        rows.append(
+            {
+                group: name,
+                "n": n,
+                "mean": values.mean(),
+                "median": float(np.median(values)),
+                "ci_low": low,
+                "ci_high": high
+            }
+        )
+
+    return pd.DataFrame(rows).set_index(group)
+
+
+def compare_group_correlations(
+    df,
+    group,
+    x,
+    y,
+    method="spearman"
+):
+    """
+    Do groups differ in the strength of the x-y correlation?
+
+    Each group's correlation is compared with every other group's using
+    Fisher's z-test for independent correlations (standard error scaled by
+    1.06 for Spearman), with Holm correction across the pairs.
+
+    Returns one row per pair: group_1, group_2, r_1, r_2, difference, z,
+    p_value, p_adjusted, significant (p_adjusted < 0.05).
+    """
+    from scipy import stats
+
+    results = {
+        name: correlation_with_ci(part[x], part[y], method=method)
+        for name, part in df.groupby(group)
+    }
+
+    factor = 1.06 if method == "spearman" else 1.0
+    names = list(results)
+
+    rows = []
+
+    for i, first in enumerate(names):
+        for second in names[i + 1:]:
+
+            a, b = results[first], results[second]
+
+            if np.isnan(a["coefficient"]) or np.isnan(b["coefficient"]):
+                continue
+
+            se = factor * np.sqrt(1 / (a["n"] - 3) + 1 / (b["n"] - 3))
+            z = (
+                np.arctanh(a["coefficient"]) - np.arctanh(b["coefficient"])
+            ) / se
+
+            rows.append(
+                {
+                    "group_1": first,
+                    "group_2": second,
+                    "r_1": a["coefficient"],
+                    "r_2": b["coefficient"],
+                    "difference": a["coefficient"] - b["coefficient"],
+                    "z": z,
+                    "p_value": 2 * stats.norm.sf(abs(z))
+                }
+            )
+
+    result = pd.DataFrame(
+        rows,
+        columns=[
+            "group_1", "group_2", "r_1", "r_2",
+            "difference", "z", "p_value"
+        ]
+    )
+
+    result["p_adjusted"] = (
+        _holm_adjust(result["p_value"]) if len(result) else []
+    )
+    result["significant"] = result["p_adjusted"] < 0.05
+
+    return result
+
+
 # .....................................
 # Product analysis
 # .....................................
