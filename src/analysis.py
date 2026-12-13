@@ -928,6 +928,212 @@ def mix_rate_decomposition(df, group="region", mix="category"):
     return result.sort_values("gap_pp")
 
 
+# .....................................
+# Product analysis
+# .....................................
+
+def classify_margin_status(ci_table, company_margin):
+    """
+    Label each row of a bootstrap_margin_ci table against the company margin.
+
+    Underperforming : the whole interval lies below the company margin.
+    Outperforming   : the whole interval lies above it.
+    In line         : the interval contains the company margin.
+    """
+    def label(row):
+        if row["ci_high"] < company_margin:
+            return "Underperforming"
+        if row["ci_low"] > company_margin:
+            return "Outperforming"
+        return "In line with company"
+
+    return ci_table.apply(label, axis=1)
+
+
+def _mode(series):
+    """Most frequent value of a series (first one on ties)."""
+    return series.mode().iloc[0]
+
+
+def product_summary(df, key="product_id", label="product_name"):
+    """
+    One row per product with sales, profit, margin and loss-making lines.
+
+    Products are identified by ``key`` (product_id when available, because
+    one product_id can carry several spellings of the name). The name,
+    category and sub-category shown are the most frequent ones for that key.
+
+    Columns: product_name, category, sub_category, order_lines,
+    total_sales, total_profit, profit_margin_pct, average_discount,
+    loss_line_share_pct. Sorted by total_profit, worst first.
+    """
+    if key not in df.columns:
+        key = "product_name"
+
+    spec = {
+        "category": ("category", _mode),
+        "sub_category": ("sub_category", _mode),
+        "order_lines": ("profit", "size"),
+        "total_sales": ("sales", "sum"),
+        "total_profit": ("profit", "sum"),
+        "average_discount": ("discount", "mean"),
+        "loss_lines": ("profit", lambda s: (s < 0).sum())
+    }
+
+    if key != label:
+        spec["product_name"] = (label, _mode)
+
+    table = df.groupby(key).agg(**spec)
+
+    if key == label:
+        table["product_name"] = table.index
+
+    table["profit_margin_pct"] = (
+        table["total_profit"] / table["total_sales"] * 100
+    )
+
+    table["loss_line_share_pct"] = (
+        table["loss_lines"] / table["order_lines"] * 100
+    )
+
+    columns = [
+        "product_name", "category", "sub_category", "order_lines",
+        "total_sales", "total_profit", "profit_margin_pct",
+        "average_discount", "loss_line_share_pct"
+    ]
+
+    return table[columns].sort_values("total_profit")
+
+
+def consistently_loss_making(
+    products,
+    min_lines=5,
+    min_loss_share_pct=50
+):
+    """
+    Products that are consistently loss-making (BRD definition): negative
+    total profit AND at least ``min_loss_share_pct`` percent of their lines
+    loss-making, with at least ``min_lines`` lines.
+
+    Returns the matching rows of a product_summary table, worst first.
+    """
+    mask = (
+        (products["order_lines"] >= min_lines)
+        & (products["total_profit"] < 0)
+        & (products["loss_line_share_pct"] >= min_loss_share_pct)
+    )
+
+    return products[mask].sort_values("total_profit")
+
+
+def classify_products(
+    products,
+    min_lines=5,
+    min_loss_share_pct=50,
+    promote_margin_quantile=0.75,
+    review_margin_quantile=0.25
+):
+    """
+    Suggest an action for each product.
+
+    Only products with at least ``min_lines`` lines are assessed; the rest
+    are labelled 'Not assessed (too few lines)'. Among assessed products:
+
+    - 'Review: consistently loss-making': meets the BRD definition.
+    - 'Promote': margin at or above the promote quantile of assessed
+      products, positive total profit, and not loss-making.
+    - 'Review: low margin, material sales': margin at or below the review
+      quantile and sales above the median of assessed products.
+    - 'Maintain': everything else.
+
+    The quantile cut-offs are working assumptions, not business rules.
+
+    Returns (table with a 'recommendation' column, dict of cut-offs used).
+    """
+    assessed = products["order_lines"] >= min_lines
+    pool = products[assessed]
+
+    high_margin = pool["profit_margin_pct"].quantile(promote_margin_quantile)
+    low_margin = pool["profit_margin_pct"].quantile(review_margin_quantile)
+    median_sales = pool["total_sales"].median()
+
+    loss_making = products.index.isin(
+        consistently_loss_making(
+            products, min_lines, min_loss_share_pct
+        ).index
+    )
+
+    recommendation = pd.Series(
+        "Not assessed (too few lines)", index=products.index
+    )
+
+    recommendation[assessed] = "Maintain"
+
+    recommendation[
+        assessed
+        & (products["profit_margin_pct"] <= low_margin)
+        & (products["total_sales"] >= median_sales)
+    ] = "Review: low margin, material sales"
+
+    recommendation[
+        assessed
+        & (products["profit_margin_pct"] >= high_margin)
+        & (products["total_profit"] > 0)
+    ] = "Promote"
+
+    recommendation[loss_making] = "Review: consistently loss-making"
+
+    cutoffs = {
+        "min_lines": min_lines,
+        "promote_margin_pct": float(high_margin),
+        "review_margin_pct": float(low_margin),
+        "median_sales_assessed": float(median_sales)
+    }
+
+    return products.assign(recommendation=recommendation), cutoffs
+
+
+def loss_concentration(products):
+    """
+    How concentrated are product-level losses?
+
+    Looks only at products whose total profit is negative and reports how
+    many of them account for 50% and 80% of the combined loss.
+
+    Returns a dict with n_products, n_loss_products, total_loss,
+    products_for_50pct, products_for_80pct, top10_share_pct and
+    cumulative_share (a Series, worst product first).
+    """
+    losers = products[products["total_profit"] < 0].sort_values("total_profit")
+
+    total = losers["total_profit"].sum()
+
+    if len(losers) == 0:
+        return {
+            "n_products": len(products),
+            "n_loss_products": 0,
+            "total_loss": 0.0,
+            "products_for_50pct": 0,
+            "products_for_80pct": 0,
+            "top10_share_pct": float("nan"),
+            "cumulative_share": pd.Series(dtype=float)
+        }
+
+    cumulative = losers["total_profit"].cumsum() / total
+
+    return {
+        "n_products": len(products),
+        "n_loss_products": len(losers),
+        "total_loss": float(total),
+        "products_for_50pct": int((cumulative < 0.5).sum() + 1),
+        "products_for_80pct": int((cumulative < 0.8).sum() + 1),
+        "top10_share_pct": float(
+            losers["total_profit"].head(10).sum() / total * 100
+        ),
+        "cumulative_share": cumulative
+    }
+
+
 # ..........................
 # Operational Analysis
 # ..........................
