@@ -41,31 +41,50 @@ def add_model_columns(df):
     return out
 
 
-def build_preprocessor(numeric, categorical, scale=False):
+def build_preprocessor(numeric, categorical, scale=False, impute=False):
     """
     ColumnTransformer: numeric columns pass through (or are standardised),
     categorical columns are one-hot encoded; unseen categories are ignored.
+
+    impute=True fills missing numeric values with the median and adds a
+    "was missing" indicator column, for models that cannot take NaN. Output
+    is always a dense array.
     """
     from sklearn.compose import ColumnTransformer
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import Pipeline
     from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-    numeric_step = StandardScaler() if scale else "passthrough"
+    if impute:
+        steps = [("impute", SimpleImputer(strategy="median", add_indicator=True))]
+
+        if scale:
+            steps.append(("scale", StandardScaler()))
+
+        numeric_step = Pipeline(steps)
+
+    elif scale:
+        numeric_step = StandardScaler()
+
+    else:
+        numeric_step = "passthrough"
 
     return ColumnTransformer(
         [
             ("num", numeric_step, list(numeric)),
             ("cat", OneHotEncoder(handle_unknown="ignore"), list(categorical))
-        ]
+        ],
+        sparse_threshold=0
     )
 
 
-def make_pipeline(model, numeric, categorical, scale=False):
+def make_pipeline(model, numeric, categorical, scale=False, impute=False):
     """Preprocessing plus model in one estimator, so no step sees test data."""
     from sklearn.pipeline import Pipeline
 
     return Pipeline(
         [
-            ("prep", build_preprocessor(numeric, categorical, scale=scale)),
+            ("prep", build_preprocessor(numeric, categorical, scale=scale, impute=impute)),
             ("model", model)
         ]
     )
@@ -240,3 +259,60 @@ def expanding_year_folds(df, n_folds=3, date_col="order_date"):
         )
 
     return folds
+
+
+def bootstrap_rmse_difference(
+    y_true,
+    pred_a,
+    pred_b,
+    groups,
+    n_boot=2000,
+    confidence=0.95,
+    seed=42
+):
+    """
+    Is model A's RMSE really different from model B's on the same test data?
+
+    Whole groups (orders) are resampled with replacement, so lines of one
+    order stay together, and RMSE(A) - RMSE(B) is recomputed each time.
+
+    A negative difference means A has the lower error (A is better). If the
+    interval excludes zero, the gap is unlikely to be chance.
+
+    Returns a dict: rmse_a, rmse_b, difference, relative_change_pct
+    (difference as % of RMSE(B)), ci_low, ci_high, n_groups.
+    """
+    y = np.asarray(y_true, dtype=float)
+    a = np.asarray(pred_a, dtype=float)
+    b = np.asarray(pred_b, dtype=float)
+
+    codes, uniques = pd.factorize(np.asarray(groups))
+    k = len(uniques)
+
+    counts = np.bincount(codes, minlength=k).astype(float)
+    sse_a = np.bincount(codes, weights=(y - a) ** 2, minlength=k)
+    sse_b = np.bincount(codes, weights=(y - b) ** 2, minlength=k)
+
+    rmse_a = float(np.sqrt(sse_a.sum() / counts.sum()))
+    rmse_b = float(np.sqrt(sse_b.sum() / counts.sum()))
+
+    rng = np.random.default_rng(seed)
+    picks = rng.integers(0, k, size=(n_boot, k))
+
+    total = counts[picks].sum(axis=1)
+    boot_a = np.sqrt(sse_a[picks].sum(axis=1) / total)
+    boot_b = np.sqrt(sse_b[picks].sum(axis=1) / total)
+
+    lower = (1 - confidence) / 2 * 100
+    upper = (1 + confidence) / 2 * 100
+    low, high = np.percentile(boot_a - boot_b, [lower, upper])
+
+    return {
+        "rmse_a": rmse_a,
+        "rmse_b": rmse_b,
+        "difference": rmse_a - rmse_b,
+        "relative_change_pct": (rmse_a - rmse_b) / rmse_b * 100,
+        "ci_low": float(low),
+        "ci_high": float(high),
+        "n_groups": k
+    }
