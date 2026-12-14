@@ -186,3 +186,57 @@ def loss_class_metrics(y_true, scores, threshold):
         "roc_auc": float(roc_auc_score(y_true, scores)),
         "flagged_pct": float(predicted.mean() * 100)
     }
+
+
+def latest_year_cutoff(df, date_col="order_date"):
+    """
+    Date on which the final calendar year in the data begins (1 January).
+
+    Using it as the cutoff in ``time_split`` makes the last year the test
+    period.
+    """
+    return pd.Timestamp(year=int(df[date_col].max().year), month=1, day=1)
+
+
+def time_split(df, cutoff, date_col="order_date"):
+    """
+    Split by date: lines ordered before ``cutoff`` train, the rest test.
+
+    All lines of an order share one order date, so an order can never end
+    up on both sides. Returns (train_positions, test_positions).
+    """
+    dates = df[date_col]
+
+    train_idx = np.flatnonzero((dates < cutoff).to_numpy())
+    test_idx = np.flatnonzero((dates >= cutoff).to_numpy())
+
+    return train_idx, test_idx
+
+
+def expanding_year_folds(df, n_folds=3, date_col="order_date"):
+    """
+    Expanding-window cross-validation folds by calendar year.
+
+    For each of the last ``n_folds`` years in ``df``, train on every earlier
+    year and validate on that year. Pass only the training period so the
+    final test period is never touched.
+
+    Returns a list of (train_positions, validation_positions) that can be
+    given to scikit-learn as ``cv=``.
+    """
+    years = df[date_col].dt.year.to_numpy()
+    distinct = np.sort(np.unique(years))
+
+    if len(distinct) < n_folds + 1:
+        raise ValueError(
+            f"Need at least {n_folds + 1} calendar years, found {len(distinct)}."
+        )
+
+    folds = []
+
+    for year in distinct[-n_folds:]:
+        folds.append(
+            (np.flatnonzero(years < year), np.flatnonzero(years == year))
+        )
+
+    return folds
