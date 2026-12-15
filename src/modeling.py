@@ -316,3 +316,59 @@ def bootstrap_rmse_difference(
         "ci_high": float(high),
         "n_groups": k
     }
+
+
+def bootstrap_classification_ci(
+    y_true,
+    scores,
+    groups,
+    threshold,
+    n_boot=2000,
+    confidence=0.95,
+    seed=42
+):
+    """
+    Confidence intervals for precision and recall of the positive class.
+
+    Whole groups (orders) are resampled with replacement, so lines of one
+    order stay together. Predictions are positive where score >= threshold.
+
+    Returns a dict with precision, precision_ci_low, precision_ci_high,
+    recall, recall_ci_low, recall_ci_high and n_groups.
+    """
+    y = np.asarray(y_true).astype(int)
+    predicted = (np.asarray(scores) >= threshold).astype(int)
+
+    codes, uniques = pd.factorize(np.asarray(groups))
+    k = len(uniques)
+
+    tp = np.bincount(codes, weights=((predicted == 1) & (y == 1)).astype(float), minlength=k)
+    fp = np.bincount(codes, weights=((predicted == 1) & (y == 0)).astype(float), minlength=k)
+    fn = np.bincount(codes, weights=((predicted == 0) & (y == 1)).astype(float), minlength=k)
+
+    def ratio(numerator, denominator):
+        return numerator / np.maximum(denominator, 1)
+
+    rng = np.random.default_rng(seed)
+    picks = rng.integers(0, k, size=(n_boot, k))
+
+    tp_b, fp_b, fn_b = tp[picks].sum(axis=1), fp[picks].sum(axis=1), fn[picks].sum(axis=1)
+
+    precision_b = ratio(tp_b, tp_b + fp_b)
+    recall_b = ratio(tp_b, tp_b + fn_b)
+
+    lower = (1 - confidence) / 2 * 100
+    upper = (1 + confidence) / 2 * 100
+
+    p_low, p_high = np.percentile(precision_b, [lower, upper])
+    r_low, r_high = np.percentile(recall_b, [lower, upper])
+
+    return {
+        "precision": float(ratio(tp.sum(), tp.sum() + fp.sum())),
+        "precision_ci_low": float(p_low),
+        "precision_ci_high": float(p_high),
+        "recall": float(ratio(tp.sum(), tp.sum() + fn.sum())),
+        "recall_ci_low": float(r_low),
+        "recall_ci_high": float(r_high),
+        "n_groups": k
+    }
