@@ -1229,10 +1229,72 @@ def ols_robust(
         "n": n,
         "k": k,
         "clusters": clusters,
+        "dof": int(dof),
+        "covariance": pd.DataFrame(covariance, index=X.columns, columns=X.columns),
         "r_squared": float(1 - (resid ** 2).sum() / total) if total > 0 else float("nan")
     }
 
     return table, info
+
+
+def wald_test(table, info, terms):
+    """
+    Joint F-test that several coefficients are all zero.
+
+    Uses the robust covariance matrix from ``ols_robust``, so it respects
+    the same clustering. Typical use: test all interaction terms at once.
+
+    Returns a dict with f_statistic, df_numerator, df_denominator, p_value.
+    """
+    from scipy import stats
+
+    terms = list(terms)
+
+    beta = table.loc[terms, "coef"].to_numpy()
+    covariance = info["covariance"].loc[terms, terms].to_numpy()
+
+    q = len(terms)
+    f_statistic = float(beta @ np.linalg.solve(covariance, beta) / q)
+
+    return {
+        "f_statistic": f_statistic,
+        "df_numerator": q,
+        "df_denominator": info["dof"],
+        "p_value": float(stats.f.sf(f_statistic, q, info["dof"]))
+    }
+
+
+def linear_combination(table, info, weights, confidence=0.95):
+    """
+    Estimate, standard error and interval for a weighted sum of coefficients.
+
+    ``weights`` maps term names to weights, e.g. {"discount": 1,
+    "discount_x_Corporate": 1} gives the discount slope for the segment
+    whose interaction term is discount_x_Corporate.
+
+    Returns a dict: estimate, std_err, ci_low, ci_high, p_value.
+    """
+    from scipy import stats
+
+    names = list(weights)
+    w = np.array([weights[name] for name in names], dtype=float)
+
+    beta = table.loc[names, "coef"].to_numpy()
+    covariance = info["covariance"].loc[names, names].to_numpy()
+
+    estimate = float(w @ beta)
+    std_err = float(np.sqrt(w @ covariance @ w))
+
+    dof = info["dof"]
+    critical = stats.t.ppf(0.5 + confidence / 2, dof)
+
+    return {
+        "estimate": estimate,
+        "std_err": std_err,
+        "ci_low": estimate - critical * std_err,
+        "ci_high": estimate + critical * std_err,
+        "p_value": float(2 * stats.t.sf(abs(estimate / std_err), dof))
+    }
 
 
 # .....................................
