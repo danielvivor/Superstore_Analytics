@@ -1576,6 +1576,128 @@ def year_over_year(table, columns=("orders", "sales", "profit"), periods=12):
     return result
 
 
+def seasonal_ratios(table, column):
+    """
+    Each month's value as a percentage of its own year's monthly average.
+
+    A value of 100 means "an average month of that year". Dividing by the
+    year's own average removes growth or decline between years, so what
+    remains is the within-year pattern. Only calendar years with all twelve
+    months are used.
+
+    Returns a DataFrame: one row per year, columns 1 to 12 (calendar month).
+    """
+    data = table[[column]].copy()
+    data["year"] = data.index.year
+    data["month"] = data.index.month
+
+    complete = data.groupby("year")[column].transform("size") == 12
+    data = data[complete]
+
+    wide = data.pivot(index="year", columns="month", values=column)
+
+    yearly_average = wide.mean(axis=1).where(lambda s: s != 0)
+
+    return wide.div(yearly_average, axis=0) * 100
+
+
+def seasonal_index(table, column):
+    """
+    Seasonal index by calendar month: the average, across years, of the
+    value as a percentage of its year's monthly average (100 = average).
+
+    Columns: index (mean), std, min, max across years, and n_years.
+    """
+    ratios = seasonal_ratios(table, column)
+
+    return pd.DataFrame(
+        {
+            "index": ratios.mean(),
+            "std": ratios.std(),
+            "min": ratios.min(),
+            "max": ratios.max(),
+            "n_years": ratios.count()
+        }
+    )
+
+
+def seasonality_test(table, column, n_perm=5000, seed=42):
+    """
+    Is the monthly pattern stronger than chance?
+
+    Statistic: the spread (standard deviation) of the twelve seasonal
+    index values. Under the null of no seasonality, which month a value
+    fell in is irrelevant, so the twelve ratios of each year are shuffled
+    independently and the spread recomputed. The p-value is the share of
+    shuffles at least as spread out as the real data. This keeps each
+    year's level fixed and needs no distributional assumption, which suits
+    a small number of years.
+
+    Also returns eta_squared: the share of the variation in the ratios
+    explained by calendar month.
+
+    Returns a dict: spread, p_value, eta_squared, n_years, n_perm.
+    """
+    ratios = seasonal_ratios(table, column).to_numpy()
+
+    n_years = ratios.shape[0]
+
+    if n_years < 2:
+        return {
+            "spread": float("nan"), "p_value": float("nan"),
+            "eta_squared": float("nan"), "n_years": n_years, "n_perm": 0
+        }
+
+    observed = ratios.mean(axis=0).std()
+
+    rng = np.random.default_rng(seed)
+
+    exceed = 0
+
+    for _ in range(n_perm):
+        shuffled = rng.permuted(ratios, axis=1)
+
+        if shuffled.mean(axis=0).std() >= observed:
+            exceed += 1
+
+    grand = ratios.mean()
+    between = n_years * ((ratios.mean(axis=0) - grand) ** 2).sum()
+    total = ((ratios - grand) ** 2).sum()
+
+    return {
+        "spread": float(observed),
+        "p_value": float((exceed + 1) / (n_perm + 1)),
+        "eta_squared": float(between / total) if total > 0 else float("nan"),
+        "n_years": int(n_years),
+        "n_perm": n_perm
+    }
+
+
+def seasonal_consistency(table, column):
+    """
+    Does each year follow the pattern of the other years?
+
+    For every year, the Spearman correlation between that year's twelve
+    monthly ratios and the average ratios of all the OTHER years. Values
+    near 1 mean the pattern repeats; near 0 means it does not.
+    """
+    ratios = seasonal_ratios(table, column)
+
+    rows = []
+
+    for year in ratios.index:
+        others = ratios.drop(index=year).mean()
+
+        rows.append(
+            {
+                "year": year,
+                "spearman_with_other_years": ratios.loc[year].corr(others, method="spearman")
+            }
+        )
+
+    return pd.DataFrame(rows).set_index("year")
+
+
 # ..........................
 # Operational Analysis
 # ..........................
