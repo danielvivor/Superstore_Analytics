@@ -96,3 +96,65 @@ def test_zero_prior_month_gives_nan_not_infinity():
     # March 2021 compares with March 2020, which had no orders
     assert np.isnan(yoy.loc["2021-03-01", "sales_yoy_pct"])
     assert not np.isinf(yoy["sales_yoy_pct"].dropna()).any()
+
+
+# ----------------------------------------------------------------------
+# Seasonality helpers
+# ----------------------------------------------------------------------
+
+from analysis import (  # noqa: E402
+    seasonal_consistency,
+    seasonal_index,
+    seasonal_ratios,
+    seasonality_test
+)
+
+
+def make_monthly(seasonal_amplitude, seed, years=4, growth=0.10):
+    """Monthly table with yearly growth, a known seasonal pattern and noise."""
+    rng = np.random.default_rng(seed)
+
+    months = pd.date_range("2018-01-01", periods=12 * years, freq="MS")
+
+    pattern = 1 + seasonal_amplitude * np.cos(2 * np.pi * (months.month - 11) / 12)
+    level = (1 + growth) ** (months.year - 2018)
+    noise = rng.normal(1, 0.05, len(months))
+
+    return pd.DataFrame({"sales": 1000 * level * pattern * noise}, index=months)
+
+
+def test_each_year_averages_to_100_after_ratios():
+    table = make_monthly(0.3, seed=0)
+    ratios = seasonal_ratios(table, "sales")
+
+    assert np.allclose(ratios.mean(axis=1), 100)
+    assert ratios.shape == (4, 12)
+
+
+def test_incomplete_years_are_dropped():
+    table = make_monthly(0.3, seed=0).iloc[:-3]       # last year has only 9 months
+
+    assert seasonal_ratios(table, "sales").shape == (3, 12)
+
+
+def test_seasonal_index_finds_the_planted_peak():
+    table = make_monthly(0.3, seed=0)
+    index = seasonal_index(table, "sales")
+
+    assert index["index"].idxmax() == 11               # pattern peaks in month 11
+    assert index["index"].idxmin() == 5                # and bottoms out six months later
+
+
+def test_seasonality_test_detects_a_real_pattern_and_not_noise():
+    seasonal = seasonality_test(make_monthly(0.3, seed=0), "sales", n_perm=2000)
+    flat = seasonality_test(make_monthly(0.0, seed=2), "sales", n_perm=2000)
+
+    assert seasonal["p_value"] < 0.01
+    assert seasonal["eta_squared"] > 0.5
+    assert flat["p_value"] > 0.05
+
+
+def test_consistency_is_high_when_the_pattern_repeats():
+    consistency = seasonal_consistency(make_monthly(0.3, seed=0), "sales")
+
+    assert (consistency["spearman_with_other_years"] > 0.8).all()
