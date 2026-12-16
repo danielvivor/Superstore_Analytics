@@ -1503,6 +1503,79 @@ def loss_concentration(products):
     }
 
 
+# .....................................
+# Trends over time
+# .....................................
+
+def monthly_summary(df, date_col="order_date"):
+    """
+    One row per calendar month between the first and last order, including
+    months with no orders (counts and totals are 0; ratios are NaN).
+
+    Columns: orders (distinct order_id), order_lines, customers, sales,
+    profit, average_discount (mean over lines), profit_margin_pct
+    (sum(profit) / sum(sales) * 100) and loss_making_share_pct (share of
+    lines with profit < 0). The index is the first day of each month.
+    """
+    month = df[date_col].dt.to_period("M").dt.to_timestamp()
+
+    table = (
+        df.assign(month=month)
+        .groupby("month")
+        .agg(
+            orders=("order_id", "nunique"),
+            order_lines=("profit", "size"),
+            customers=("customer_id", "nunique"),
+            sales=("sales", "sum"),
+            profit=("profit", "sum"),
+            average_discount=("discount", "mean"),
+            loss_lines=("profit", lambda s: (s < 0).sum())
+        )
+    )
+
+    full_range = pd.date_range(table.index.min(), table.index.max(), freq="MS")
+    table = table.reindex(full_range)
+
+    for column in ["orders", "order_lines", "customers", "sales", "profit", "loss_lines"]:
+        table[column] = table[column].fillna(0)
+
+    sales = table["sales"].where(table["sales"] > 0)
+    lines = table["order_lines"].where(table["order_lines"] > 0)
+
+    table["profit_margin_pct"] = table["profit"] / sales * 100
+    table["loss_making_share_pct"] = table["loss_lines"] / lines * 100
+
+    table.index.name = "month"
+
+    return table.drop(columns="loss_lines")
+
+
+def year_over_year(table, columns=("orders", "sales", "profit"), periods=12):
+    """
+    Change against the same month one year earlier (``periods`` rows back).
+
+    Volume columns (orders, sales, profit, ...) give percentage change.
+    Columns whose name ends in ``_pct`` (margins, shares) give the change
+    in percentage points instead, because a percentage change of a
+    percentage is hard to read. A prior value of zero gives NaN.
+
+    Returns a DataFrame with one ``<column>_yoy_pct`` column per volume
+    column and one ``<column>_yoy_pp`` column per ``_pct`` column.
+    """
+    result = pd.DataFrame(index=table.index)
+
+    for column in columns:
+        previous = table[column].shift(periods)
+
+        if column.endswith("_pct"):
+            result[f"{column}_yoy_pp"] = table[column] - previous
+        else:
+            change = (table[column] / previous.where(previous != 0) - 1) * 100
+            result[f"{column}_yoy_pct"] = change.replace([np.inf, -np.inf], np.nan)
+
+    return result
+
+
 # ..........................
 # Operational Analysis
 # ..........................
