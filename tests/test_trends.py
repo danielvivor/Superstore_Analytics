@@ -158,3 +158,86 @@ def test_consistency_is_high_when_the_pattern_repeats():
     consistency = seasonal_consistency(make_monthly(0.3, seed=0), "sales")
 
     assert (consistency["spearman_with_other_years"] > 0.8).all()
+
+
+# ----------------------------------------------------------------------
+# Decomposition and trend growth
+# ----------------------------------------------------------------------
+
+from analysis import decompose_monthly, trend_growth  # noqa: E402
+
+
+def make_growing(growth, seed, years=4, noise=0.08):
+    """Monthly sales with exponential growth, seasonality and noise."""
+    rng = np.random.default_rng(seed)
+
+    months = pd.date_range("2018-01-01", periods=12 * years, freq="MS")
+    pattern = 1 + 0.3 * np.cos(2 * np.pi * (months.month - 11) / 12)
+    level = (1 + growth) ** (np.arange(len(months)) / 12)
+
+    return pd.DataFrame(
+        {"sales": 1000 * level * pattern * rng.normal(1, noise, len(months))},
+        index=months
+    )
+
+
+def test_multiplicative_decomposition_rebuilds_the_series():
+    table = make_growing(0.10, seed=0)
+    parts = decompose_monthly(table, "sales").dropna()
+
+    rebuilt = parts["trend"] * parts["seasonal"] * parts["remainder"]
+
+    assert np.allclose(rebuilt, parts["observed"])
+
+
+def test_seasonal_factors_average_one_and_trend_loses_six_months_each_end():
+    table = make_growing(0.10, seed=0)
+    parts = decompose_monthly(table, "sales")
+
+    factors = parts.groupby(parts.index.month)["seasonal"].first()
+
+    assert np.isclose(factors.mean(), 1.0)
+    assert parts["trend"].isna().sum() == 12
+    assert parts["trend"].iloc[:6].isna().all()
+    assert parts["trend"].iloc[-6:].isna().all()
+
+
+def test_additive_decomposition_handles_negative_values():
+    table = make_growing(0.10, seed=0)
+    table["profit"] = table["sales"] - 1200            # goes negative in places
+
+    parts = decompose_monthly(table, "profit", model="additive").dropna()
+
+    assert (table["profit"] < 0).any()
+    assert np.allclose(parts["trend"] + parts["seasonal"] + parts["remainder"], parts["observed"])
+
+
+def test_trend_growth_recovers_planted_growth():
+    result = trend_growth(make_growing(0.10, seed=0), "sales", n_boot=1000)
+
+    assert result["annual_growth_pct_ci_low"] < 10 < result["annual_growth_pct_ci_high"]
+    assert result["annual_growth_pct_ci_low"] > 0
+
+
+def test_trend_growth_interval_covers_zero_for_a_flat_series():
+    result = trend_growth(make_growing(0.0, seed=1000), "sales", n_boot=1000)
+
+    assert result["annual_growth_pct_ci_low"] < 0 < result["annual_growth_pct_ci_high"]
+
+
+def test_trend_growth_needs_enough_months_and_positive_values():
+    table = make_growing(0.10, seed=0)
+
+    try:
+        trend_growth(table.iloc[:18], "sales")
+        assert False, "expected a ValueError for fewer than 24 months"
+    except ValueError:
+        pass
+
+    table["bad"] = -1.0
+
+    try:
+        trend_growth(table, "bad", log=True)
+        assert False, "expected a ValueError for a non-positive series"
+    except ValueError:
+        pass
