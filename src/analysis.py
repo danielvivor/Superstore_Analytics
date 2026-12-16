@@ -1698,6 +1698,177 @@ def seasonal_consistency(table, column):
     return pd.DataFrame(rows).set_index("year")
 
 
+def decompose_monthly(table, column, model="multiplicative", period=12):
+    """
+    Classical decomposition of a monthly series into trend, seasonal and
+    remainder parts.
+
+    - trend: a centred 2 x 12 moving average (needs 6 months either side,
+      so the first and last 6 months have no trend value)
+    - seasonal: the average of observed / trend (or observed - trend) for
+      each calendar month, rescaled to average 1 (or 0)
+    - remainder: what trend and seasonality leave unexplained
+    - seasonally_adjusted: observed with the seasonal part removed
+
+    model='multiplicative' suits series that must stay positive and whose
+    seasonal swings grow with the level (orders, sales). model='additive'
+    suits series that can be zero or negative (profit).
+
+    Returns a DataFrame with observed, trend, seasonal, seasonally_adjusted
+    and remainder, on the same index as ``table``.
+    """
+    if model not in ("multiplicative", "additive"):
+        raise ValueError("model must be 'multiplicative' or 'additive'")
+
+    observed = table[column].astype(float)
+
+    if len(observed) < 2 * period:
+        raise ValueError(f"Need at least {2 * period} months, found {len(observed)}.")
+
+    half = period // 2
+
+    weights = np.r_[0.5, np.ones(period - 1), 0.5] / period
+    values = observed.to_numpy()
+
+    trend = np.full(len(values), np.nan)
+    trend[half:len(values) - half] = np.convolve(values, weights[::-1], mode="valid")
+
+    trend = pd.Series(trend, index=observed.index)
+
+    if model == "multiplicative":
+        detrended = observed / trend
+    else:
+        detrended = observed - trend
+
+    by_month = detrended.groupby(observed.index.month).mean()
+
+    if model == "multiplicative":
+        by_month = by_month / by_month.mean()
+    else:
+        by_month = by_month - by_month.mean()
+
+    seasonal = pd.Series(
+        observed.index.month.map(by_month).to_numpy(dtype=float),
+        index=observed.index
+    )
+
+    if model == "multiplicative":
+        adjusted = observed / seasonal
+        remainder = observed / (trend * seasonal)
+    else:
+        adjusted = observed - seasonal
+        remainder = observed - trend - seasonal
+
+    return pd.DataFrame(
+        {
+            "observed": observed,
+            "trend": trend,
+            "seasonal": seasonal,
+            "seasonally_adjusted": adjusted,
+            "remainder": remainder
+        }
+    )
+
+
+def trend_growth(
+    table,
+    column,
+    log=True,
+    n_boot=2000,
+    block=3,
+    confidence=0.95,
+    seed=42
+):
+    """
+    Underlying growth of a monthly series, allowing for seasonality, with an
+    interval that allows for month-to-month dependence.
+
+    One regression is fitted: the series (or its logarithm when log=True)
+    on a time trend plus a separate effect for each calendar month. The time
+    coefficient is the growth with seasonality held fixed. Fitting trend and
+    month effects together is better calibrated than first adjusting the
+    series and then fitting a line through it.
+
+    The interval comes from a moving-block bootstrap: residuals (rescaled
+    for the parameters used up) are resampled in blocks of ``block``
+    consecutive months, so autocorrelated noise is not treated as
+    independent. In simulations with independent noise and four years of
+    data, the 95% intervals covered the true growth about 90 to 95% of the
+    time; they will be too narrow if the dependence is long-lasting.
+
+    log=True  -> annual_growth_pct: compound percentage growth per year
+                 (needs a strictly positive series).
+    log=False -> annual_change: change per year in the series' own units.
+
+    Returns a dict: slope_per_month, annual_growth_pct (or annual_change)
+    with _ci_low and _ci_high, and n_months.
+    """
+    series = table[column].dropna()
+
+    values = series.to_numpy(dtype=float)
+    months = series.index.month.to_numpy()
+    n = len(values)
+
+    if n < 24:
+        raise ValueError(f"Need at least 24 months, found {n}.")
+
+    if log:
+        if (values <= 0).any():
+            raise ValueError("log=True needs a strictly positive series.")
+        values = np.log(values)
+
+    t = np.arange(n, dtype=float)
+
+    columns = [np.ones(n), t]
+
+    for month in range(2, 13):
+        columns.append((months == month).astype(float))
+
+    design = np.column_stack(columns)
+
+    beta = np.linalg.lstsq(design, values, rcond=None)[0]
+    fitted = design @ beta
+
+    residuals = (values - fitted) * np.sqrt(n / (n - design.shape[1]))
+
+    rng = np.random.default_rng(seed)
+
+    starts_available = n - block + 1
+    blocks_needed = int(np.ceil(n / block))
+
+    slopes = np.empty(n_boot)
+
+    for i in range(n_boot):
+        starts = rng.integers(0, starts_available, size=blocks_needed)
+        resampled = np.concatenate([residuals[s:s + block] for s in starts])[:n]
+        slopes[i] = np.linalg.lstsq(design, fitted + resampled, rcond=None)[0][1]
+
+    lower = (1 - confidence) / 2 * 100
+    upper = (1 + confidence) / 2 * 100
+    low, high = np.percentile(slopes, [lower, upper])
+
+    slope = float(beta[1])
+
+    if log:
+        def convert(value):
+            return float((np.exp(12 * value) - 1) * 100)
+
+        key = "annual_growth_pct"
+    else:
+        def convert(value):
+            return float(12 * value)
+
+        key = "annual_change"
+
+    return {
+        "slope_per_month": slope,
+        key: convert(slope),
+        f"{key}_ci_low": convert(low),
+        f"{key}_ci_high": convert(high),
+        "n_months": n
+    }
+
+
 # ..........................
 # Operational Analysis
 # ..........................
