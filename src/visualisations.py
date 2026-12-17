@@ -58,7 +58,9 @@ def plot_category_profit_margin(
         data=plot_data,
         x="category",
         y="profit_margin_pct",
+        hue="category",
         palette="Blues_d",
+        legend=False,
         ax=ax
     )
 
@@ -163,7 +165,9 @@ def plot_discount_band_profitability(
         data=plot_data,
         x="discount_band",
         y="average_profit",
+        hue="discount_band",
         palette="RdYlGn",
+        legend=False,
         ax=ax
     )
 
@@ -226,7 +230,9 @@ def plot_regional_profit_margin(
         data=plot_data,
         x="region",
         y="profit_margin_pct",
+        hue="region",
         palette="Greens",
+        legend=False,
         ax=ax
     )
 
@@ -275,7 +281,9 @@ def plot_sales_profit_by_region(
         data=plot_data,
         x="region",
         y=metric,
+        hue="region",
         palette="Blues",
+        legend=False,
         ax=ax
     )
 
