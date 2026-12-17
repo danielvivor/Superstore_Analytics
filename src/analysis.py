@@ -1809,6 +1809,12 @@ def trend_growth(
     months = series.index.month.to_numpy()
     n = len(values)
 
+    # Time in months since the first observation (gaps keep their real spacing)
+    t = (
+        (series.index.year - series.index[0].year) * 12
+        + (series.index.month - series.index[0].month)
+    ).to_numpy(dtype=float) if n else np.array([])
+
     if n < 24:
         raise ValueError(f"Need at least 24 months, found {n}.")
 
@@ -1816,8 +1822,6 @@ def trend_growth(
         if (values <= 0).any():
             raise ValueError("log=True needs a strictly positive series.")
         values = np.log(values)
-
-    t = np.arange(n, dtype=float)
 
     columns = [np.ones(n), t]
 
@@ -1867,6 +1871,109 @@ def trend_growth(
         f"{key}_ci_high": convert(high),
         "n_months": n
     }
+
+
+def monthly_summary_by(df, group, start=None, end=None, date_col="order_date"):
+    """
+    Monthly orders, sales, profit and margin for each value of ``group``.
+
+    Every group gets a row for every month between ``start`` and ``end``
+    (default: the first and last order month), with 0 for months in which
+    it sold nothing, so the groups line up on the same calendar.
+
+    Returns a DataFrame indexed by (group, month) with orders, order_lines,
+    sales, profit, profit_margin_pct and loss_making_share_pct.
+    """
+    month = df[date_col].dt.to_period("M").dt.to_timestamp()
+    frame = df.assign(month=month)
+
+    first = pd.Timestamp(start) if start is not None else frame["month"].min()
+    last = pd.Timestamp(end) if end is not None else frame["month"].max()
+
+    frame = frame[(frame["month"] >= first) & (frame["month"] <= last)]
+
+    table = (
+        frame.groupby([group, "month"])
+        .agg(
+            orders=("order_id", "nunique"),
+            order_lines=("profit", "size"),
+            sales=("sales", "sum"),
+            profit=("profit", "sum"),
+            loss_lines=("profit", lambda s: (s < 0).sum())
+        )
+    )
+
+    full_index = pd.MultiIndex.from_product(
+        [sorted(df[group].dropna().unique()), pd.date_range(first, last, freq="MS")],
+        names=[group, "month"]
+    )
+
+    table = table.reindex(full_index).fillna(0)
+
+    sales = table["sales"].where(table["sales"] > 0)
+    lines = table["order_lines"].where(table["order_lines"] > 0)
+
+    table["profit_margin_pct"] = table["profit"] / sales * 100
+    table["loss_making_share_pct"] = table["loss_lines"] / lines * 100
+
+    return table.drop(columns="loss_lines")
+
+
+def profit_change_decomposition(df, group, period_a, period_b, date_col="order_date"):
+    """
+    Where did the change in profit between two calendar years come from?
+
+    For each group (category, region, discount class, ...) the change in
+    profit is split exactly into
+
+    - sales_effect  = (sales_b - sales_a) * margin_a
+                      what the change in sales would add at the old margin
+    - margin_effect = sales_b * (margin_b - margin_a)
+                      what the change in margin adds on the new sales
+
+    so sales_effect + margin_effect = profit_b - profit_a. Margins are
+    sum(profit) / sum(sales) within the group and year. A group with no
+    sales in year A is treated as pure entry (its whole change is the sales
+    effect); a group with no sales in year B as pure exit.
+
+    Returns one row per group plus a 'TOTAL' row, sorted by change.
+    """
+    years = df[date_col].dt.year
+
+    def totals(year):
+        return df[years == year].groupby(group).agg(
+            sales=("sales", "sum"), profit=("profit", "sum")
+        )
+
+    first = totals(period_a).add_suffix("_a")
+    second = totals(period_b).add_suffix("_b")
+
+    table = first.join(second, how="outer").fillna(0)
+
+    table["change"] = table["profit_b"] - table["profit_a"]
+
+    has_both = (table["sales_a"] > 0) & (table["sales_b"] > 0)
+
+    margin_a = table["profit_a"] / table["sales_a"].where(table["sales_a"] > 0)
+    margin_b = table["profit_b"] / table["sales_b"].where(table["sales_b"] > 0)
+
+    table["sales_effect"] = np.where(
+        has_both,
+        (table["sales_b"] - table["sales_a"]) * margin_a,
+        table["change"]
+    )
+    table["margin_effect"] = np.where(
+        has_both,
+        table["sales_b"] * (margin_b - margin_a),
+        0.0
+    )
+
+    table = table.sort_values("change")
+
+    total = table.sum()
+    total.name = "TOTAL"
+
+    return pd.concat([table, total.to_frame().T])
 
 
 # ..........................
