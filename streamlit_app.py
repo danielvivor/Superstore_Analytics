@@ -1,38 +1,30 @@
 """
 streamlit_app.py
 
-Superstore Analytics Dashboard
+Superstore Analytics Dashboard.
 
-Portfolio project demonstrating:
+Run from the repository root:
 
-- Business Analysis
-- Statistics
-- Machine Learning
-- Data Visualisation
+    streamlit run streamlit_app.py
+
+The calculations live in src/ (dashboard_logic.py, analysis.py); this file
+only arranges them on the page.
 """
 
+import sys
+from pathlib import Path
+
+import numpy as np
 import streamlit as st
 
-from src.data_processing import (
-    load_data,
-    clean_data
-)
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "src"))
 
-from src.analysis import (
-    analyze_discount_bands,
-    customer_metrics
-)
+from analysis import dataset_overview  # noqa: E402
+from dashboard_logic import apply_filters, kpi_changes, kpi_summary  # noqa: E402
+from data_processing import clean_data, load_data  # noqa: E402
 
-from src.visualisations import (
-    plot_category_profit_margin,
-    plot_discount_band_profitability,
-    plot_regional_profit_margin
-)
-
-
-# ==========================================================
-# PAGE CONFIGURATION
-# ==========================================================
+DATA_PATH = ROOT / "data" / "superstore.csv"
 
 st.set_page_config(
     page_title="Superstore Analytics",
@@ -41,321 +33,176 @@ st.set_page_config(
 )
 
 
-# ==========================================================
-# DATA LOADING
-# ==========================================================
+# ----------------------------------------------------------------------
+# Data and filters
+# ----------------------------------------------------------------------
 
-@st.cache_data
-def get_data():
-    df = load_data("data/superstore.csv")
-    df = clean_data(df)
-    return df
-
-
-df = get_data()
+@st.cache_data(show_spinner="Loading data...")
+def get_data(path):
+    """Load and clean the dataset once per session."""
+    return clean_data(load_data(path), verbose=False)
 
 
-# ==========================================================
-# SIDEBAR FILTERS
-# ==========================================================
+def sidebar_filters(df):
+    """Draw the sidebar filters and return the order lines that match."""
+    st.sidebar.header("Filters")
 
-st.sidebar.header("Filters")
+    regions = sorted(df["region"].dropna().unique())
+    categories = sorted(df["category"].dropna().unique())
+    segments = sorted(df["segment"].dropna().unique())
+    years = sorted(df["order_date"].dt.year.dropna().unique().tolist())
 
-regions = sorted(df["region"].dropna().unique())
-categories = sorted(df["category"].dropna().unique())
+    selected_regions = st.sidebar.multiselect("Region", regions, default=regions)
+    selected_categories = st.sidebar.multiselect("Category", categories, default=categories)
+    selected_segments = st.sidebar.multiselect("Customer segment", segments, default=segments)
+    selected_years = st.sidebar.multiselect("Order year", years, default=years)
 
-selected_regions = st.sidebar.multiselect(
-    "Region",
-    options=regions,
-    default=regions
-)
-
-selected_categories = st.sidebar.multiselect(
-    "Category",
-    options=categories,
-    default=categories
-)
-
-discount_min, discount_max = st.sidebar.slider(
-    "Discount Range",
-    min_value=0.0,
-    max_value=1.0,
-    value=(0.0, 1.0),
-    step=0.05
-)
-
-filtered_df = df[
-    df["region"].isin(selected_regions)
-    & df["category"].isin(selected_categories)
-    & df["discount"].between(discount_min, discount_max)
-]
-
-if filtered_df.empty:
-    st.warning("No orders match the selected filters. Adjust your filter criteria.")
-    st.stop()
-
-
-# ==========================================================
-# PAGE HEADER
-# ==========================================================
-
-st.title("📊 Superstore Analytics Dashboard")
-
-st.markdown(
-    """
-    This dashboard summarises findings from a full analytics project
-    exploring profitability, customer behaviour, regional performance,
-    discounting practices, statistical testing, and machine learning.
-    """
-)
-
-st.divider()
-
-
-# ==========================================================
-# KPI SECTION
-# ==========================================================
-
-st.header("Executive Summary")
-
-total_sales = filtered_df["sales"].sum()
-
-total_profit = filtered_df["profit"].sum()
-
-total_orders = filtered_df["order_id"].nunique()
-
-avg_discount = (
-    filtered_df["discount"].mean() * 100
-)
-
-col1, col2, col3, col4 = st.columns(4)
-
-with col1:
-    st.metric(
-        "Total Sales",
-        f"${total_sales:,.0f}"
+    discount_range = st.sidebar.slider(
+        "Discount range", min_value=0.0, max_value=1.0, value=(0.0, 1.0), step=0.05
     )
 
-with col2:
-    st.metric(
-        "Total Profit",
-        f"${total_profit:,.0f}"
+    filtered = apply_filters(
+        df,
+        regions=selected_regions,
+        categories=selected_categories,
+        segments=selected_segments,
+        years=selected_years,
+        discount_range=discount_range
     )
 
-with col3:
-    st.metric(
-        "Orders",
-        f"{total_orders:,}"
+    st.sidebar.caption(f"{len(filtered):,} of {len(df):,} order lines selected")
+
+    return filtered
+
+
+# ----------------------------------------------------------------------
+# Formatting helpers
+# ----------------------------------------------------------------------
+
+def money(value):
+    return f"${value:,.0f}"
+
+
+def percent(value):
+    return "n/a" if np.isnan(value) else f"{value:.1f}%"
+
+
+def delta_label(changes, key, unit):
+    """Text for the small change shown under a KPI, or None if unavailable."""
+    if changes is None or np.isnan(changes[key]):
+        return None
+
+    suffix = "%" if unit == "%" else " pp"
+
+    return f"{changes[key]:+.1f}{suffix} vs {changes['previous_year']}"
+
+
+# ----------------------------------------------------------------------
+# Pages
+# ----------------------------------------------------------------------
+
+def page_executive_summary(df, all_data):
+    st.header("Executive Summary")
+    st.caption("Every figure follows the filters in the sidebar.")
+
+    kpis = kpi_summary(df)
+    changes = kpi_changes(df)
+
+    top = st.columns(3)
+    bottom = st.columns(3)
+
+    top[0].metric("Total sales", money(kpis["sales"]), delta_label(changes, "sales_pct", "%"))
+    top[1].metric("Total profit", money(kpis["profit"]), delta_label(changes, "profit_pct", "%"))
+    top[2].metric("Profit margin", percent(kpis["profit_margin_pct"]), delta_label(changes, "margin_pp", "pp"))
+
+    bottom[0].metric("Orders", f"{kpis['orders']:,}", delta_label(changes, "orders_pct", "%"))
+    bottom[1].metric(
+        "Loss-making lines",
+        percent(kpis["loss_making_share_pct"]),
+        delta_label(changes, "loss_share_pp", "pp"),
+        delta_color="inverse"
+    )
+    bottom[2].metric(
+        "Average discount",
+        percent(kpis["average_discount_pct"]),
+        delta_label(changes, "discount_pp", "pp"),
+        delta_color="inverse"
     )
 
-with col4:
-    st.metric(
-        "Average Discount",
-        f"{avg_discount:.1f}%"
+    if changes is None:
+        st.caption(
+            "No year-on-year change is shown: the selection needs two consecutive calendar years."
+        )
+    else:
+        st.caption(
+            f"Changes compare {changes['latest_year']} with {changes['previous_year']} "
+            "within the current selection."
+        )
+
+    with st.expander("How these figures are calculated"):
+        st.markdown(
+            """
+- **Order line**: one row of the data. **Order**: a distinct order ID, which can have several lines.
+- **Profit margin**: total profit divided by total sales for the selection. It is never an average of line-level margins.
+- **Loss-making line**: an order line with profit below zero.
+- **Average discount**: the mean discount over order lines.
+- **Change**: the latest year in the selection against the year before it. Sales, profit and orders show a percentage change; margin, loss share and discount show a change in percentage points.
+            """
+        )
+
+
+def page_about(df, all_data):
+    st.header("About the data")
+
+    st.markdown(
+        """
+This dashboard summarises an analytics project on the Superstore sales dataset: exploratory analysis,
+business analysis by discount, region, product, customer and shipping, statistical testing, and machine learning.
+The figures here are the full dataset; the sidebar filters do not apply to this table.
+        """
     )
 
-st.divider()
+    st.dataframe(dataset_overview(all_data), hide_index=True)
 
-
-# ==========================================================
-# REGIONAL PERFORMANCE
-# ==========================================================
-
-st.header("Regional Performance")
-
-regional_performance = (
-    filtered_df.groupby("region")
-    .agg(
-        total_sales=("sales", "sum"),
-        total_profit=("profit", "sum")
+    st.markdown(
+        """
+**Limits to keep in mind.** The data has no cost or shipping-cost information, covers a single historical
+period, and shows association rather than cause. Each analysis notebook states its own limitations.
+        """
     )
-)
-
-regional_performance["profit_margin_pct"] = (
-    regional_performance["total_profit"]
-    /
-    regional_performance["total_sales"]
-) * 100
-
-fig = plot_regional_profit_margin(
-    regional_performance
-)
-
-st.pyplot(fig)
-
-st.caption(
-    "West is the strongest-performing region, while Central exhibits the weakest profitability."
-)
-
-st.divider()
 
 
-# ==========================================================
-# CATEGORY PERFORMANCE
-# ==========================================================
-
-st.header("Category Performance")
-
-category_summary = (
-    filtered_df.groupby("category")
-    .agg(
-        total_sales=("sales", "sum"),
-        total_profit=("profit", "sum")
-    )
-)
-
-category_summary["profit_margin_pct"] = (
-    category_summary["total_profit"]
-    /
-    category_summary["total_sales"]
-) * 100
-
-fig = plot_category_profit_margin(
-    category_summary
-)
-
-st.pyplot(fig)
-
-st.caption(
-    "Furniture generates substantial sales but significantly lower profit margins than Technology and Office Supplies."
-)
-
-st.divider()
+PAGES = {
+    "Executive Summary": page_executive_summary,
+    "About the data": page_about
+}
 
 
-# ==========================================================
-# DISCOUNT ANALYSIS
-# ==========================================================
+# ----------------------------------------------------------------------
+# Entry point
+# ----------------------------------------------------------------------
 
-st.header("Discount vs Profitability")
+def main():
+    if not DATA_PATH.exists():
+        st.error(
+            f"Data file not found at {DATA_PATH}. "
+            "Place the Superstore CSV at data/superstore.csv and rerun."
+        )
+        st.stop()
 
-discount_analysis = analyze_discount_bands(
-    filtered_df
-)
+    data = get_data(str(DATA_PATH))
 
-fig = plot_discount_band_profitability(
-    discount_analysis
-)
+    st.title("📊 Superstore Analytics Dashboard")
 
-st.pyplot(fig)
+    page = st.sidebar.radio("Page", list(PAGES))
 
-st.caption(
-    "Profitability declines sharply beyond roughly 30% discount, supporting findings from the profitability analysis."
-)
+    filtered = sidebar_filters(data)
 
-st.divider()
+    if filtered.empty:
+        st.warning("No order lines match the selected filters. Widen the selection.")
+        st.stop()
 
-
-# ==========================================================
-# CUSTOMER OVERVIEW
-# ==========================================================
-
-st.header("Customer Overview")
-
-customer_df = customer_metrics(filtered_df)
-
-customer_summary = (
-    customer_df[
-        [
-            "total_sales",
-            "total_profit",
-            "order_count",
-            "total_quantity"
-        ]
-    ]
-    .describe()
-)
-
-st.subheader(
-    "Customer Summary Statistics"
-)
-
-st.dataframe(
-    customer_summary,
-    use_container_width=True
-)
-
-st.divider()
+    PAGES[page](filtered, data)
 
 
-# ==========================================================
-# MACHINE LEARNING RESULTS
-# ==========================================================
-
-st.header("Machine Learning Summary")
-
-st.markdown(
-    """
-### K-Means Customer Segmentation
-
-Four customer segments were identified:
-
-- VIP Customers
-- Loyal High-Volume Customers
-- Core Customers
-- Low-Value Customers
-
-### Profit Prediction
-
-Random Forest regression identified:
-
-- Sales
-- Discount
-
-as the most important drivers of profitability.
-
-### Profitability Classification
-
-Logistic Regression achieved:
-
-- Accuracy: 93.3%
-- Precision: 92.5%
-- Recall: 99.8%
-- F1 Score: 96.0%
-"""
-)
-
-st.divider()
-
-
-# ==========================================================
-# KEY FINDINGS
-# ==========================================================
-
-st.header("Key Findings & Recommendations")
-
-st.markdown(
-    """
-### Key Findings
-
-✅ Discounts above approximately 30% are frequently associated with losses.
-
-✅ Furniture is the weakest-performing category.
-
-✅ Tables consistently emerge as the largest profit-destroying sub-category.
-
-✅ Regional profitability differs significantly.
-
-✅ Customer segments exhibit similar profitability patterns.
-
-✅ Shipping performance has little impact on profitability.
-
----
-
-### Recommendations
-
-1. Review discount policies exceeding 30%.
-
-2. Investigate Furniture pricing and cost structures.
-
-3. Prioritise improvements within Tables, Bookcases, and Furnishings.
-
-4. Focus profitability improvement efforts on the Central region.
-
-5. Continue investing in high-margin Technology products.
-"""
-)
-
-st.success(
-    "Superstore Analytics Project Completed"
-)
+main()
