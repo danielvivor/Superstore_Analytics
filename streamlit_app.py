@@ -24,12 +24,15 @@ sys.path.insert(0, str(ROOT / "src"))
 from analysis import dataset_overview, mix_rate_decomposition  # noqa: E402
 from dashboard_logic import (  # noqa: E402
     apply_filters,
+    csv_bytes,
     describe_groups,
     format_group_table,
+    format_product_table,
     group_overview,
     kpi_changes,
     kpi_summary,
-    margin_matrix
+    margin_matrix,
+    product_lists
 )
 from data_processing import clean_data, load_data  # noqa: E402
 from visualisations import (  # noqa: E402
@@ -93,6 +96,12 @@ def sidebar_filters(df):
 def cached_group_overview(df, group):
     """Group table with confidence intervals; cached because the bootstrap takes a moment."""
     return group_overview(df, group)
+
+
+@st.cache_data(show_spinner="Building product lists...")
+def cached_product_lists(df):
+    """Product summary, loss-making list and recommendations for the selection."""
+    return product_lists(df)
 
 
 # ----------------------------------------------------------------------
@@ -246,6 +255,137 @@ def page_regions(df, all_data):
         )
 
 
+def page_products(df, all_data):
+    st.header("Product Performance")
+    st.caption("Every figure follows the filters in the sidebar.")
+
+    # ---- categories --------------------------------------------------
+    category_table, company_margin = cached_group_overview(df, "category")
+
+    st.subheader("Categories")
+
+    for sentence in describe_groups(category_table, company_margin, noun="category"):
+        st.write(sentence)
+
+    st.dataframe(format_group_table(category_table, "Category"))
+
+    left, right = st.columns(2)
+
+    with left:
+        show_figure(
+            plot_margin_with_ci(
+                category_table, company_margin=company_margin,
+                title="Profit margin by category (95% interval)"
+            )
+        )
+
+    with right:
+        show_figure(
+            plot_sales_vs_profit_share(
+                category_table, title="Share of sales vs share of profit"
+            )
+        )
+
+    # ---- sub-categories ----------------------------------------------
+    st.subheader("Sub-categories")
+
+    sub_table, _ = cached_group_overview(df, "sub_category")
+    sub_table = sub_table.copy()
+    sub_table.insert(
+        0, "category",
+        df.drop_duplicates("sub_category").set_index("sub_category")["category"]
+    )
+
+    for sentence in describe_groups(sub_table, company_margin, noun="sub-category"):
+        st.write(sentence)
+
+    show_figure(
+        plot_margin_with_ci(
+            sub_table, company_margin=company_margin, horizontal=True,
+            title="Profit margin by sub-category (95% interval)"
+        )
+    )
+
+    st.dataframe(format_group_table(sub_table, "Sub-category"))
+
+    # ---- products ----------------------------------------------------
+    lists = cached_product_lists(df)
+
+    st.subheader("Consistently loss-making products")
+    st.caption(
+        "A product is consistently loss-making if its total profit is negative, at least half of "
+        "its order lines lose money, and it has at least 5 order lines in the current selection. "
+        "A narrower selection leaves fewer products with enough lines to be assessed."
+    )
+
+    if lists["assessed"] == 0:
+        st.info("No product has at least 5 order lines in this selection, so products cannot be assessed.")
+        return
+
+    consistent = lists["consistent"]
+    concentration = lists["concentration"]
+
+    metrics = st.columns(3)
+    metrics[0].metric("Products assessed", f"{lists['assessed']:,}")
+    metrics[1].metric("Consistently loss-making", f"{len(consistent):,}")
+    metrics[2].metric("Combined loss", money(consistent["total_profit"].sum()))
+
+    if concentration["n_loss_products"] > 0:
+        st.write(
+            f"Net losses are spread across {concentration['n_loss_products']:,} products with negative "
+            f"total profit. {concentration['products_for_50pct']:,} of them account for half of the "
+            f"combined loss, and the worst 10 account for {concentration['top10_share_pct']:.0f}%."
+        )
+
+    if len(consistent) == 0:
+        st.success("No product meets the definition of consistently loss-making in this selection.")
+    else:
+        shown = format_product_table(consistent)
+
+        st.dataframe(shown.head(25))
+        st.caption(f"Showing the {min(25, len(shown))} largest losses of {len(shown):,}.")
+
+        st.download_button(
+            "Download the full list (CSV)",
+            data=csv_bytes(shown),
+            file_name="consistently_loss_making_products.csv",
+            mime="text/csv"
+        )
+
+    # ---- promote / review ---------------------------------------------
+    st.subheader("Products to promote or review")
+
+    cutoffs = lists["cutoffs"]
+    classified = lists["classified"]
+
+    st.caption(
+        f"Among products with at least {cutoffs['min_lines']} order lines. "
+        f"**Promote**: margin of {cutoffs['promote_margin_pct']:.1f}% or more (top quartile) and positive profit. "
+        f"**Review, low margin**: margin of {cutoffs['review_margin_pct']:.1f}% or less (bottom quartile) "
+        f"and sales above {money(cutoffs['median_sales_assessed'])}, the median. "
+        "These quartile cut-offs are working assumptions, not business rules."
+    )
+
+    st.dataframe(classified["recommendation"].value_counts().rename("Products"))
+
+    st.markdown("**Promote: highest profit first**")
+    promote = classified[classified["recommendation"] == "Promote"].sort_values("total_profit", ascending=False)
+    st.dataframe(format_product_table(promote).head(15))
+
+    st.markdown("**Review, low margin and material sales: largest sales first**")
+    review = classified[classified["recommendation"] == "Review: low margin, material sales"].sort_values(
+        "total_sales", ascending=False
+    )
+    st.dataframe(format_product_table(review).head(15))
+
+    st.download_button(
+        "Download all product recommendations (CSV)",
+        data=csv_bytes(format_product_table(classified)),
+        file_name="product_recommendations.csv",
+        mime="text/csv"
+    )
+
+
 def page_about(df, all_data):
     st.header("About the data")
 
@@ -270,6 +410,7 @@ period, and shows association rather than cause. Each analysis notebook states i
 PAGES = {
     "Executive Summary": page_executive_summary,
     "Regions": page_regions,
+    "Products": page_products,
     "About the data": page_about
 }
 
