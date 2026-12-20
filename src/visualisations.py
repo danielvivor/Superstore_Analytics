@@ -565,3 +565,97 @@ def plot_margin_heatmap(
     fig.tight_layout()
 
     return fig
+
+
+# ==========================================================
+# DISCOUNT VIEWS
+# ==========================================================
+
+def plot_profit_by_discount_level(
+    by_level,
+    title="Profit by Discount Level"
+):
+    """
+    Total profit (bars, green above zero and red below) and margin (line)
+    at each exact discount level.
+
+    ``by_level`` is indexed by discount fraction and needs total_profit and
+    profit_margin_pct (see analysis.profit_by_discount_level).
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.8))
+
+    labels = [f"{level:.0%}" for level in by_level.index]
+
+    colours = [
+        "seagreen" if value >= 0 else "firebrick"
+        for value in by_level["total_profit"]
+    ]
+
+    axes[0].bar(labels, by_level["total_profit"], color=colours)
+    axes[0].axhline(0, color="black", linewidth=1)
+    axes[0].set_title("Total profit")
+    axes[0].set_xlabel("Discount level")
+    axes[0].set_ylabel("Total profit")
+
+    axes[1].plot(labels, by_level["profit_margin_pct"], marker="o")
+    axes[1].axhline(0, color="black", linestyle="--", linewidth=1)
+    axes[1].set_title("Profit margin")
+    axes[1].set_xlabel("Discount level")
+    axes[1].set_ylabel("Profit margin (%)")
+
+    for ax in axes:
+        ax.tick_params(axis="x", rotation=45 if len(labels) > 8 else 0)
+
+    fig.suptitle(title)
+    fig.tight_layout()
+
+    return fig
+
+
+def plot_low_vs_high_discount_margin(
+    table,
+    high_from,
+    title=None,
+    ax=None
+):
+    """
+    Margin below and at/above a discount threshold for each group.
+
+    ``table`` is indexed by group and needs margin_low_discount_pct and
+    margin_high_discount_pct (see analysis.discount_profit_by_group).
+    Groups with no lines on a side show no bar there.
+    """
+    count = len(table)
+
+    fig, ax = _resolve_axes(ax, figsize=(10, max(4, 0.5 * count + 1.5)))
+
+    low_label = f"Discount below {high_from:.0%}"
+    high_label = f"Discount {high_from:.0%} or more"
+
+    index_name = table.index.name or "index"
+
+    plot_data = (
+        table[["margin_low_discount_pct", "margin_high_discount_pct"]]
+        .sort_values("margin_high_discount_pct", na_position="last")
+        .rename(columns={"margin_low_discount_pct": low_label, "margin_high_discount_pct": high_label})
+        .reset_index()
+        .melt(id_vars=index_name, var_name="discount group", value_name="margin")
+    )
+
+    sns.barplot(
+        data=plot_data,
+        y=index_name,
+        x="margin",
+        hue="discount group",
+        ax=ax
+    )
+
+    ax.axvline(0, color="black", linewidth=1)
+    ax.set_title(title or "Margin below vs at/above the discount threshold")
+    ax.set_xlabel("Profit margin (%)")
+    ax.set_ylabel(index_name.replace("_", " ").title())
+    ax.legend(title="")
+
+    fig.tight_layout()
+
+    return fig
