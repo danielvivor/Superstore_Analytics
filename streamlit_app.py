@@ -16,6 +16,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parent
@@ -24,29 +25,40 @@ sys.path.insert(0, str(ROOT / "src"))
 from analysis import dataset_overview, mix_rate_decomposition  # noqa: E402
 from dashboard_logic import (  # noqa: E402
     apply_filters,
+    behavioural_clusters,
+    cluster_actions,
     controlled_discount_effect,
     csv_bytes,
     describe_controlled_effect,
     describe_discounts,
     describe_groups,
+    describe_segment_discounts,
+    describe_structure,
     discount_overview,
+    format_cluster_profile,
     format_controlled_effect,
     format_discount_bands,
     format_discount_levels,
     format_group_table,
     format_product_table,
+    format_segment_table,
     group_overview,
     kpi_changes,
     kpi_summary,
     margin_matrix,
-    product_lists
+    product_lists,
+    segment_discount_response,
+    segment_overview
 )
 from data_processing import clean_data, load_data  # noqa: E402
 from visualisations import (  # noqa: E402
+    plot_cluster_profile,
+    plot_cluster_scatter,
     plot_discount_band_profitability,
     plot_low_vs_high_discount_margin,
     plot_margin_heatmap,
     plot_margin_with_ci,
+    plot_mean_with_ci,
     plot_profit_by_discount_level,
     plot_sales_vs_profit_share
 )
@@ -118,6 +130,24 @@ def cached_discount_overview(df):
 def cached_controlled_effect(df):
     """Discount effect with and without controls for product mix."""
     return controlled_discount_effect(df)
+
+
+@st.cache_data(show_spinner="Comparing segments...")
+def cached_segment_overview(df):
+    """Segment results judged per customer."""
+    return segment_overview(df)
+
+
+@st.cache_data(show_spinner=False)
+def cached_segment_discounts(df):
+    """How segments use and respond to discounts."""
+    return segment_discount_response(df)
+
+
+@st.cache_data(show_spinner="Finding behavioural clusters...")
+def cached_clusters(df, reference_date):
+    """K-Means clusters on recency, frequency and monetary value."""
+    return behavioural_clusters(df, reference_date)
 
 
 @st.cache_data(show_spinner="Building product lists...")
@@ -493,6 +523,130 @@ def page_discounts(df, all_data):
         )
 
 
+def page_customers(df, all_data):
+    st.header("Customers")
+    st.caption("Every figure follows the filters in the sidebar.")
+
+    # ---- segments -----------------------------------------------------
+    st.subheader("Customer segments")
+    st.caption(
+        "Judged per customer, not per order line: a customer's lines are not independent, so the "
+        "intervals come from resampling customers."
+    )
+
+    table, company_margin = cached_segment_overview(df)
+
+    for sentence in describe_groups(table, company_margin, noun="segment", unit="customers"):
+        st.write(sentence)
+
+    st.dataframe(format_segment_table(table))
+
+    left, right = st.columns(2)
+
+    with left:
+        show_figure(
+            plot_margin_with_ci(
+                table, company_margin=company_margin,
+                title="Profit margin by segment (95% interval)"
+            )
+        )
+
+    with right:
+        show_figure(
+            plot_mean_with_ci(
+                table, "mean_profit_per_customer", "mean_ci_low", "mean_ci_high",
+                median="median_profit_per_customer",
+                title="Profit per customer (95% interval)", ylabel="Profit per customer"
+            )
+        )
+
+    st.subheader("Do segments respond to discounts differently?")
+
+    response = cached_segment_discounts(df)
+
+    for sentence in describe_segment_discounts(response):
+        st.write(sentence)
+
+    st.dataframe(
+        response["table"].rename(
+            columns={
+                "order_lines": "Order lines",
+                "average_discount_pct": "Average discount (%)",
+                "high_discount_share_pct": "Lines discounted 30%+ (%)",
+                "profit_rho": "Spearman: discount vs profit",
+                "profit_ci_low": "95% low",
+                "profit_ci_high": "95% high",
+                "quantity_rho": "Spearman: discount vs quantity"
+            }
+        ).round(2)
+    )
+
+    if len(response["differences"]):
+        st.caption("Pairwise comparison of the discount-profit relationship (Holm-adjusted p-values)")
+        st.dataframe(response["differences"].round(4))
+
+    # ---- behavioural clusters -----------------------------------------
+    st.subheader("Behavioural clusters")
+    st.caption(
+        "Customers grouped by how recently, how often and how much they buy (K-Means on recency, "
+        "frequency, sales and profit). These are behavioural clusters, not the Segment field above. "
+        "Recency is measured to the end of the full dataset, so it keeps its meaning when filters change."
+    )
+
+    reference_date = all_data["order_date"].max() + pd.Timedelta(days=1)
+
+    result = cached_clusters(df, reference_date)
+
+    if result is None:
+        st.info(
+            "Fewer than 60 customers match the current filters, which is too few to look for "
+            "behavioural groups. Widen the selection."
+        )
+        return
+
+    metrics = st.columns(4)
+    metrics[0].metric("Clusters", f"{result['k']}")
+    metrics[1].metric("Silhouette", f"{result['silhouette']:.2f}")
+    metrics[2].metric("Stability (agreement)", f"{result['stability_mean']:.2f}")
+    metrics[3].metric(
+        "Overlap with Segment (Cramer's V)",
+        "n/a" if np.isnan(result["cramers_v"]) else f"{result['cramers_v']:.2f}"
+    )
+
+    st.write(describe_structure(result))
+
+    left, right = st.columns(2)
+
+    with left:
+        show_figure(plot_cluster_scatter(result["pca"], explained_variance=result["explained_variance"]))
+
+    with right:
+        show_figure(plot_cluster_profile(result["z_means"]))
+
+    st.markdown("**Cluster profile**")
+    st.dataframe(format_cluster_profile(result["profile"]))
+
+    st.markdown("**Segment mix of each cluster (% of the cluster's customers)**")
+    st.dataframe(result["segment_mix"].round(1))
+
+    st.markdown("**Suggested actions**")
+
+    for action in cluster_actions(result["profile"]):
+        st.write(f"- {action}")
+
+    with st.expander("How to read this page"):
+        st.markdown(
+            """
+- **Segment status** compares a segment's margin with the overall margin of the selection. A segment with fewer than 30 customers is marked *Too few customers to judge*.
+- **Mean vs median profit per customer**: a few very profitable or loss-making customers can pull the mean, so the median is shown too.
+- **Silhouette** runs from -1 to 1; below about 0.25 the clusters are a convenient partition rather than natural groups. **Stability** is the average agreement (adjusted Rand index) between runs from different random starts; above about 0.8 is stable.
+- **Cramer's V** measures how closely the clusters match the Segment field (0 = unrelated, 1 = identical).
+- Cluster names come from fixed rules on how each cluster compares with the average customer. The cut-offs are working assumptions.
+- Details and tests: Notebooks 05 and 08.
+            """
+        )
+
+
 def page_about(df, all_data):
     st.header("About the data")
 
@@ -519,6 +673,7 @@ PAGES = {
     "Regions": page_regions,
     "Products": page_products,
     "Discounts": page_discounts,
+    "Customers": page_customers,
     "About the data": page_about
 }
 
