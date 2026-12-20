@@ -14,15 +14,29 @@ only arranges them on the page.
 import sys
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from analysis import dataset_overview  # noqa: E402
-from dashboard_logic import apply_filters, kpi_changes, kpi_summary  # noqa: E402
+from analysis import dataset_overview, mix_rate_decomposition  # noqa: E402
+from dashboard_logic import (  # noqa: E402
+    apply_filters,
+    describe_groups,
+    format_group_table,
+    group_overview,
+    kpi_changes,
+    kpi_summary,
+    margin_matrix
+)
 from data_processing import clean_data, load_data  # noqa: E402
+from visualisations import (  # noqa: E402
+    plot_margin_heatmap,
+    plot_margin_with_ci,
+    plot_sales_vs_profit_share
+)
 
 DATA_PATH = ROOT / "data" / "superstore.csv"
 
@@ -75,12 +89,24 @@ def sidebar_filters(df):
     return filtered
 
 
+@st.cache_data(show_spinner=False)
+def cached_group_overview(df, group):
+    """Group table with confidence intervals; cached because the bootstrap takes a moment."""
+    return group_overview(df, group)
+
+
 # ----------------------------------------------------------------------
 # Formatting helpers
 # ----------------------------------------------------------------------
 
+def show_figure(figure):
+    """Draw a Matplotlib figure on the page, then free it."""
+    st.pyplot(figure)
+    plt.close(figure)
+
+
 def money(value):
-    return f"${value:,.0f}"
+    return f"-${abs(value):,.0f}" if value < 0 else f"${value:,.0f}"
 
 
 def percent(value):
@@ -151,6 +177,75 @@ def page_executive_summary(df, all_data):
         )
 
 
+def page_regions(df, all_data):
+    st.header("Regional Performance")
+    st.caption("Every figure follows the filters in the sidebar.")
+
+    table, company_margin = cached_group_overview(df, "region")
+
+    for sentence in describe_groups(table, company_margin, noun="region"):
+        st.write(sentence)
+
+    st.subheader("Sales, profit and margin by region")
+    st.dataframe(format_group_table(table, "Region"))
+
+    left, right = st.columns(2)
+
+    with left:
+        show_figure(
+            plot_margin_with_ci(
+                table, company_margin=company_margin,
+                title="Profit margin by region (95% interval)"
+            )
+        )
+
+    with right:
+        show_figure(
+            plot_sales_vs_profit_share(
+                table, title="Share of sales vs share of profit"
+            )
+        )
+
+    st.subheader("Is a regional gap really a product-mix story?")
+    st.caption(
+        "Regions sell different mixes of products, and categories earn different margins. "
+        "The table splits each region's margin gap to the overall margin into a mix effect "
+        "(selling a different category mix) and a rate effect (earning more or less within "
+        "the same categories). The two add up to the gap."
+    )
+
+    show_figure(
+        plot_margin_heatmap(
+            margin_matrix(df, "region", "category"),
+            title="Profit margin (%) by region and category"
+        )
+    )
+
+    decomposition = mix_rate_decomposition(df, group="region", mix="category")
+
+    st.dataframe(
+        decomposition.rename(
+            columns={
+                "margin_pct": "Margin (%)",
+                "margin_at_company_mix_pct": "Margin at overall category mix (%)",
+                "mix_effect_pp": "Mix effect (pp)",
+                "rate_effect_pp": "Rate effect (pp)",
+                "gap_pp": "Gap to overall (pp)"
+            }
+        ).round(2)
+    )
+
+    with st.expander("How to read this page"):
+        st.markdown(
+            """
+- **Status** compares a region's margin with the overall margin of the current selection. *Underperforming* or *Outperforming* means the whole 95% interval lies below or above it. The interval comes from resampling order lines, which treats lines as independent, so it is somewhat optimistic.
+- A region with fewer than 30 order lines in the selection is marked *Too few lines to judge*: an interval from so little data would be misleading.
+- **Share of sales vs share of profit**: a region whose profit bar is much shorter than its sales bar sells a lot but earns little.
+- The statistical tests behind these comparisons are in Notebooks 03 and 07.
+            """
+        )
+
+
 def page_about(df, all_data):
     st.header("About the data")
 
@@ -174,6 +269,7 @@ period, and shows association rather than cause. Each analysis notebook states i
 
 PAGES = {
     "Executive Summary": page_executive_summary,
+    "Regions": page_regions,
     "About the data": page_about
 }
 
