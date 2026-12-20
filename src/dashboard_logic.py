@@ -13,12 +13,18 @@ import numpy as np
 import pandas as pd
 
 from analysis import (
+    analyze_discount_bands,
     bootstrap_margin_ci,
     classify_margin_status,
     classify_products,
     consistently_loss_making,
+    correlation_with_ci,
+    discount_profit_by_group,
+    discount_threshold,
     loss_concentration,
+    ols_robust,
     product_summary,
+    profit_by_discount_level,
     profit_margin,
     summarise_by
 )
@@ -368,3 +374,256 @@ def format_product_table(table):
 def csv_bytes(table):
     """A table as UTF-8 CSV bytes (index included), for a download button."""
     return table.to_csv(index=True).encode("utf-8")
+
+
+# ----------------------------------------------------------------------
+# Discounts
+# ----------------------------------------------------------------------
+
+DEFAULT_HIGH_DISCOUNT = 0.30
+
+
+def discount_overview(df):
+    """
+    Discount and profitability results for the order lines in ``df``.
+
+    Returns a dict:
+      by_level          profit by exact discount level
+      by_band           profit by business-friendly discount band
+      threshold         the BRD deterioration threshold: the lowest level at
+                        which total profit is negative and stays negative at
+                        every higher level (None if there is none), plus
+                        last_level_before, isolated_negative_levels and
+                        threshold_band
+      high_from         the threshold, or 30% when none exists, used to split
+                        lines into low- and high-discount
+      spearman, pearson correlation of discount with profit (coefficient,
+                        interval, effect size)
+      high_line_share_pct   share of lines at or above high_from
+      high_loss_share_pct   share of all losses (profit < 0) that sit in them
+      margin_high_pct, margin_low_pct   margin on each side of high_from
+      by_subcategory    low- vs high-discount margin per sub-category
+
+    Everything is computed on the selection passed in.
+    """
+    info = discount_threshold(df)
+    threshold = info["threshold_level"]
+    high_from = threshold if threshold is not None else DEFAULT_HIGH_DISCOUNT
+
+    high = df["discount"] >= high_from
+
+    all_losses = df.loc[df["profit"] < 0, "profit"].sum()
+    high_losses = df.loc[high & (df["profit"] < 0), "profit"].sum()
+
+    return {
+        "by_level": profit_by_discount_level(df),
+        "by_band": analyze_discount_bands(df),
+        "threshold": info,
+        "high_from": float(high_from),
+        "spearman": correlation_with_ci(df["discount"], df["profit"], method="spearman"),
+        "pearson": correlation_with_ci(df["discount"], df["profit"], method="pearson"),
+        "high_line_share_pct": float(high.mean() * 100),
+        "high_loss_share_pct": float(high_losses / all_losses * 100) if all_losses < 0 else np.nan,
+        "margin_high_pct": profit_margin(df[high]) if high.any() else np.nan,
+        "margin_low_pct": profit_margin(df[~high]) if (~high).any() else np.nan,
+        "by_subcategory": discount_profit_by_group(df, "sub_category", high_discount_from=high_from)
+    }
+
+
+def describe_discounts(overview):
+    """Plain-English sentences summarising a ``discount_overview``."""
+    sentences = []
+
+    rho = overview["spearman"]
+
+    if np.isnan(rho["coefficient"]):
+        sentences.append("There is not enough variation in discount in this selection to measure its link with profit.")
+    else:
+        direction = "negative" if rho["coefficient"] < 0 else "positive"
+        sentences.append(
+            f"Discount and profit have a {direction} relationship (Spearman {rho['coefficient']:.2f}, "
+            f"95% interval {rho['ci_low']:.2f} to {rho['ci_high']:.2f}; {rho['effect_size']} effect)."
+        )
+
+    info = overview["threshold"]
+    threshold = info["threshold_level"]
+    high_from = overview["high_from"]
+
+    if threshold is None:
+        sentences.append(
+            "No discount level in this selection has total profit that is negative and stays negative "
+            "at every higher level, so there is no deterioration threshold. "
+            f"Lines at {high_from:.0%} or more are still compared below, using 30% as a working split."
+        )
+    else:
+        before = info["last_level_before"]
+
+        text = f"Total profit is negative from {threshold:.0%} upward, at every level."
+
+        if before is not None:
+            text += f" The last level before that is {before:.0%}, so the tipping point lies between {before:.0%} and {threshold:.0%}."
+
+        sentences.append(text)
+
+    if overview["high_line_share_pct"] > 0 and not np.isnan(overview["high_loss_share_pct"]):
+        sentences.append(
+            f"Lines discounted {high_from:.0%} or more are {overview['high_line_share_pct']:.1f}% of lines "
+            f"but hold {overview['high_loss_share_pct']:.1f}% of all losses. Their margin is "
+            f"{overview['margin_high_pct']:.1f}% against {overview['margin_low_pct']:.1f}% for the rest."
+            if not np.isnan(overview["margin_low_pct"])
+            else f"Every line in this selection is discounted {high_from:.0%} or more."
+        )
+    elif overview["high_line_share_pct"] == 0:
+        sentences.append(f"No line in this selection is discounted {high_from:.0%} or more.")
+
+    sub = overview["by_subcategory"].dropna(subset=["margin_high_discount_pct", "margin_low_discount_pct"])
+
+    if len(sub) > 0:
+        worse = int((sub["margin_high_discount_pct"] < sub["margin_low_discount_pct"]).sum())
+        largest = overview["by_subcategory"]["profit_high_discount"].idxmin()
+
+        sentences.append(
+            f"In {worse} of {len(sub)} sub-categories with both kinds of line, margin is lower on the "
+            f"high-discount lines. The largest high-discount loss is in {largest}."
+        )
+
+    sentences.append(
+        "This is association, not proof of cause: discounts may go to products that were already low-margin. "
+        "The controlled estimate further down compares like with like."
+    )
+
+    return sentences
+
+
+def controlled_discount_effect(df, min_clusters=10):
+    """
+    Margin change per +10 percentage points of discount, with and without
+    controls for product mix (the Notebook 07 models, on the selection).
+
+    Outcome: profit / sales for each line. Models, with standard errors
+    clustered by customer:
+      1  discount only
+      2  + sub-category
+      3  + sub-category, region, segment, ship mode
+
+    Returns a DataFrame (one row per model: coefficient in margin points per
+    +10 points of discount, its 95% interval, p-value, customers used), or
+    None if the selection cannot support the models (no variation in
+    discount, or fewer than ``min_clusters`` customers).
+    """
+    if df["discount"].nunique() < 2 or df["customer_id"].nunique() < min_clusters:
+        return None
+
+    data = df.assign(line_margin=df["profit"] / df["sales"])
+
+    specs = [
+        ("1. Discount only", []),
+        ("2. + sub-category", ["sub_category"]),
+        ("3. + sub-category, region, segment, ship mode", ["sub_category", "region", "segment", "ship_mode"])
+    ]
+
+    rows = []
+
+    for label, controls in specs:
+        controls = [c for c in controls if data[c].nunique() > 1]
+
+        table, info = ols_robust(
+            data, "line_margin", numeric=["discount"], categorical=controls, cluster="customer_id"
+        )
+
+        row = table.loc["discount"]
+
+        rows.append(
+            {
+                "model": label,
+                "margin_change_pp_per_10pp_discount": row["coef"] * 10,
+                "ci_low": row["ci_low"] * 10,
+                "ci_high": row["ci_high"] * 10,
+                "p_value": row["p_value"],
+                "customers": info["clusters"]
+            }
+        )
+
+    return pd.DataFrame(rows).set_index("model")
+
+
+DISCOUNT_LEVEL_COLUMNS = {
+    "order_lines": "Order lines",
+    "total_sales": "Sales",
+    "total_profit": "Profit",
+    "average_profit": "Average profit per line",
+    "median_profit": "Median profit per line",
+    "average_sales": "Average sales per line",
+    "average_quantity": "Average quantity per line",
+    "profit_margin_pct": "Margin (%)",
+    "loss_making_share_pct": "Loss-making lines (%)"
+}
+
+
+def format_discount_levels(by_level):
+    """Profit-by-level table with friendly names; the index shows e.g. '30%'."""
+    columns = [c for c in DISCOUNT_LEVEL_COLUMNS if c in by_level.columns]
+
+    shown = by_level[columns].rename(columns=DISCOUNT_LEVEL_COLUMNS).round(1)
+    shown.index = [f"{level:.0%}" for level in by_level.index]
+    shown.index.name = "Discount level"
+
+    return shown
+
+
+def format_discount_bands(by_band):
+    """Profit-by-band table with friendly names, indexed by band."""
+    columns = [c for c in DISCOUNT_LEVEL_COLUMNS if c in by_band.columns]
+
+    shown = by_band.set_index("discount_band")[columns].rename(columns=DISCOUNT_LEVEL_COLUMNS).round(1)
+    shown.index.name = "Discount band"
+
+    return shown
+
+
+def format_controlled_effect(effect):
+    """Controlled-effect table with friendly names and readable p-values."""
+    shown = effect.rename(
+        columns={
+            "margin_change_pp_per_10pp_discount": "Margin change per +10 points of discount (pp)",
+            "ci_low": "95% low",
+            "ci_high": "95% high",
+            "p_value": "p-value",
+            "customers": "Customers"
+        }
+    ).copy()
+
+    shown["p-value"] = shown["p-value"].map("{:.2g}".format)
+
+    return shown.round(2)
+
+
+def describe_controlled_effect(effect):
+    """
+    One sentence comparing the discount-only estimate with the fully
+    controlled one: does the relationship survive comparing like with like?
+    """
+    column = "margin_change_pp_per_10pp_discount"
+
+    raw = effect.iloc[0][column]
+    controlled = effect.iloc[-1][column]
+
+    if raw == 0:
+        return "The discount-only estimate is zero, so there is nothing to compare."
+
+    change = (1 - controlled / raw) * 100
+
+    verdict = (
+        "most of the raw relationship survives, so it is not mainly a product-mix effect."
+        if abs(change) < 25
+        else "a substantial part of the raw relationship comes from product mix and the other controls."
+    )
+
+    interval = f"{effect.iloc[-1]['ci_low']:.1f} to {effect.iloc[-1]['ci_high']:.1f}"
+
+    return (
+        f"A 10-point deeper discount goes with {raw:.1f} points of margin on its own and "
+        f"{controlled:.1f} points (95% interval {interval}) after comparing like with like on "
+        f"sub-category, region, segment and ship mode. The estimate changed by about "
+        f"{abs(change):.0f}%: {verdict}"
+    )
