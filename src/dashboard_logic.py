@@ -15,6 +15,10 @@ import pandas as pd
 from analysis import (
     bootstrap_margin_ci,
     classify_margin_status,
+    classify_products,
+    consistently_loss_making,
+    loss_concentration,
+    product_summary,
     profit_margin,
     summarise_by
 )
@@ -246,6 +250,7 @@ def margin_matrix(df, rows, columns):
 
 
 GROUP_TABLE_COLUMNS = {
+    "category": "Category",
     "total_sales": "Sales",
     "total_profit": "Profit",
     "profit_margin_pct": "Margin (%)",
@@ -271,3 +276,95 @@ def format_group_table(table, index_label):
     shown.index.name = index_label
 
     return shown
+
+
+# ----------------------------------------------------------------------
+# Products
+# ----------------------------------------------------------------------
+
+MIN_PRODUCT_LINES = 5
+MIN_LOSS_SHARE_PCT = 50
+
+
+def product_lists(df, min_lines=MIN_PRODUCT_LINES, min_loss_share_pct=MIN_LOSS_SHARE_PCT):
+    """
+    Product-level results for the order lines in ``df``.
+
+    Returns a dict:
+      products      one row per product (see analysis.product_summary)
+      consistent    products meeting the BRD definition of consistently
+                    loss-making: negative total profit, at least
+                    ``min_loss_share_pct`` percent of lines losing money,
+                    and at least ``min_lines`` lines
+      classified    all products with a recommendation column
+      cutoffs       the margin and sales cut-offs used for the labels
+      concentration how concentrated net product losses are (without the
+                    cumulative series)
+      assessed      number of products with at least ``min_lines`` lines
+
+    Everything is computed on the selection passed in, so it changes with
+    the dashboard filters; a narrow selection leaves fewer products with
+    enough lines to be assessed.
+    """
+    products = product_summary(df)
+
+    consistent = consistently_loss_making(
+        products, min_lines=min_lines, min_loss_share_pct=min_loss_share_pct
+    )
+
+    classified, cutoffs = classify_products(
+        products, min_lines=min_lines, min_loss_share_pct=min_loss_share_pct
+    )
+
+    concentration = {
+        key: value
+        for key, value in loss_concentration(products).items()
+        if key != "cumulative_share"
+    }
+
+    return {
+        "products": products,
+        "consistent": consistent,
+        "classified": classified,
+        "cutoffs": cutoffs,
+        "concentration": concentration,
+        "assessed": int((products["order_lines"] >= min_lines).sum())
+    }
+
+
+PRODUCT_TABLE_COLUMNS = {
+    "product_name": "Product",
+    "category": "Category",
+    "sub_category": "Sub-category",
+    "order_lines": "Order lines",
+    "total_sales": "Sales",
+    "total_profit": "Profit",
+    "profit_margin_pct": "Margin (%)",
+    "average_discount": "Average discount (%)",
+    "loss_line_share_pct": "Loss-making lines (%)",
+    "recommendation": "Recommendation"
+}
+
+
+def format_product_table(table):
+    """
+    A product table with friendly names and rounded numbers. The average
+    discount is shown as a percentage, and the index is labelled
+    "Product ID".
+    """
+    columns = [column for column in PRODUCT_TABLE_COLUMNS if column in table.columns]
+
+    shown = table[columns].copy()
+
+    if "average_discount" in shown.columns:
+        shown["average_discount"] = shown["average_discount"] * 100
+
+    shown = shown.rename(columns=PRODUCT_TABLE_COLUMNS).round(1)
+    shown.index.name = "Product ID"
+
+    return shown
+
+
+def csv_bytes(table):
+    """A table as UTF-8 CSV bytes (index included), for a download button."""
+    return table.to_csv(index=True).encode("utf-8")
