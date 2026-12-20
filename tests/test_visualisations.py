@@ -126,6 +126,37 @@ def low_vs_high_table():
     )
 
 
+def segment_mean_table():
+    return pd.DataFrame(
+        {
+            "mean_profit": [220.0, 140.0, 60.0],
+            "ci_low": [150.0, 80.0, np.nan],
+            "ci_high": [290.0, 200.0, np.nan],
+            "median_profit": [90.0, 70.0, 20.0]
+        },
+        index=pd.Index(["Consumer", "Corporate", "Home Office"], name="segment")
+    )
+
+
+def cluster_points():
+    rng = np.random.default_rng(1)
+    return pd.DataFrame(
+        {
+            "PC1": rng.normal(size=30),
+            "PC2": rng.normal(size=30),
+            "cluster_name": np.where(np.arange(30) % 2 == 0, "Champions", "Core")
+        }
+    )
+
+
+def cluster_z_means():
+    return pd.DataFrame(
+        [[-1.0, 1.2, 1.1, 1.0], [0.8, -0.9, -0.7, -0.6]],
+        index=["Champions", "Lapsed"],
+        columns=["recency_days", "frequency", "monetary_sales", "monetary_profit"]
+    )
+
+
 CASES = {
     "plot_category_profit_margin": lambda: viz.plot_category_profit_margin(category_summary()),
     "plot_subcategory_profit_margin": lambda: viz.plot_subcategory_profit_margin(subcategory_summary()),
@@ -140,6 +171,12 @@ CASES = {
     "plot_margin_with_ci (group without an interval)": lambda: viz.plot_margin_with_ci(margin_ci_table_with_thin_group(), company_margin=4.0),
     "plot_sales_vs_profit_share": lambda: viz.plot_sales_vs_profit_share(share_table()),
     "plot_margin_heatmap": lambda: viz.plot_margin_heatmap(margin_matrix()),
+    "plot_mean_with_ci": lambda: viz.plot_mean_with_ci(
+        segment_mean_table(), "mean_profit", "ci_low", "ci_high", median="median_profit",
+        title="Profit per customer", ylabel="Profit"
+    ),
+    "plot_cluster_scatter": lambda: viz.plot_cluster_scatter(cluster_points(), explained_variance=(0.5, 0.3)),
+    "plot_cluster_profile": lambda: viz.plot_cluster_profile(cluster_z_means()),
     "plot_profit_by_discount_level": lambda: viz.plot_profit_by_discount_level(by_level_table()),
     "plot_low_vs_high_discount_margin": lambda: viz.plot_low_vs_high_discount_margin(low_vs_high_table(), high_from=0.3)
 }
@@ -220,5 +257,19 @@ def test_low_vs_high_plot_states_the_threshold_in_its_legend():
     legend = [text.get_text() for text in figure.axes[0].get_legend().get_texts()]
 
     assert legend == ["Discount below 30%", "Discount 30% or more"]
+
+    plt.close(figure)
+
+
+def test_mean_plot_orders_groups_by_their_mean_and_labels_the_median():
+    figure = viz.plot_mean_with_ci(
+        segment_mean_table(), "mean_profit", "ci_low", "ci_high", median="median_profit"
+    )
+
+    labels = [tick.get_text() for tick in figure.axes[0].get_xticklabels()]
+    legend = [text.get_text() for text in figure.axes[0].get_legend().get_texts()]
+
+    assert labels == ["Consumer", "Corporate", "Home Office"]
+    assert "median" in legend
 
     plt.close(figure)
