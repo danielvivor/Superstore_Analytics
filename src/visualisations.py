@@ -31,6 +31,21 @@ def _resolve_axes(ax, figsize):
     return ax.figure, ax
 
 
+def _quiet_heatmap(data, **kwargs):
+    """
+    seaborn.heatmap without one third-party warning.
+
+    With a centred colour scale, seaborn 0.13 calls a Matplotlib method that
+    newer Matplotlib versions flag for deprecation. The warning is about the
+    libraries' own code, not about how the data is plotted, so it is
+    silenced here, and only for this message.
+    """
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="The set_bad function will be deprecated")
+
+        return sns.heatmap(data, **kwargs)
+
+
 # ==========================================================
 # CATEGORY VISUALISATIONS
 # ==========================================================
@@ -407,7 +422,8 @@ STATUS_COLOURS = {
     "Underperforming": "firebrick",
     "Outperforming": "seagreen",
     "In line with company": "grey",
-    "Too few lines to judge": "lightgrey"
+    "Too few lines to judge": "lightgrey",
+    "Too few customers to judge": "lightgrey"
 }
 
 
@@ -543,20 +559,14 @@ def plot_margin_heatmap(
         figsize=(max(6, 1.3 * matrix.shape[1] + 2), max(3.5, 0.6 * matrix.shape[0] + 1.5))
     )
 
-    # Seaborn 0.13 calls a Matplotlib method that newer Matplotlib versions
-    # flag for deprecation when cells are blank (no sales). The warning is
-    # about the libraries' own code, so it is silenced here, and only here.
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message="The set_bad function will be deprecated")
-
-        sns.heatmap(
-            matrix,
-            annot=True,
-            fmt=".1f",
-            cmap="RdYlGn",
-            center=0,
-            ax=ax
-        )
+    _quiet_heatmap(
+        matrix,
+        annot=True,
+        fmt=".1f",
+        cmap="RdYlGn",
+        center=0,
+        ax=ax
+    )
 
     ax.set_title(title)
     ax.set_xlabel((matrix.columns.name or "").replace("_", " ").title())
@@ -655,6 +665,118 @@ def plot_low_vs_high_discount_margin(
     ax.set_xlabel("Profit margin (%)")
     ax.set_ylabel(index_name.replace("_", " ").title())
     ax.legend(title="")
+
+    fig.tight_layout()
+
+    return fig
+
+
+# ==========================================================
+# CUSTOMER VIEWS
+# ==========================================================
+
+def plot_mean_with_ci(
+    table,
+    estimate,
+    ci_low,
+    ci_high,
+    median=None,
+    title="Mean with 95% Interval",
+    ylabel="Value",
+    ax=None
+):
+    """
+    A mean for each group with its 95% interval, and optionally a median
+    marker (means of skewed values can be pulled by a few extreme cases).
+
+    ``table`` is indexed by group; ``estimate``, ``ci_low``, ``ci_high`` and
+    ``median`` name its columns. A group with a missing interval shows the
+    point only.
+    """
+    fig, ax = _resolve_axes(ax, figsize=(8, 5))
+
+    data = table.sort_values(estimate, ascending=False)
+
+    for position, (name, row) in enumerate(data.iterrows()):
+        has_interval = not (pd.isna(row[ci_low]) or pd.isna(row[ci_high]))
+
+        low = row[estimate] - row[ci_low] if has_interval else 0
+        high = row[ci_high] - row[estimate] if has_interval else 0
+
+        ax.errorbar(
+            position, row[estimate], yerr=[[low], [high]],
+            fmt="o", capsize=5, color="steelblue",
+            label="mean (95% interval)" if position == 0 else None
+        )
+
+        if median is not None:
+            ax.scatter(
+                position, row[median], marker="D", color="darkorange", zorder=3,
+                label="median" if position == 0 else None
+            )
+
+    ax.set_xticks(range(len(data)))
+    ax.set_xticklabels([str(name) for name in data.index])
+    ax.axhline(0, color="black", linewidth=1)
+    ax.set_title(title)
+    ax.set_ylabel(ylabel)
+    ax.legend()
+
+    fig.tight_layout()
+
+    return fig
+
+
+def plot_cluster_scatter(
+    points,
+    explained_variance=None,
+    title="Customers in the First Two Principal Components",
+    ax=None
+):
+    """
+    Customers plotted on two principal components, coloured by cluster.
+
+    ``points`` needs PC1, PC2 and cluster_name. ``explained_variance`` is an
+    optional pair of shares (0 to 1) for the axis labels.
+    """
+    fig, ax = _resolve_axes(ax, figsize=(8, 6))
+
+    sns.scatterplot(
+        data=points, x="PC1", y="PC2", hue="cluster_name",
+        palette="Set2", alpha=0.8, ax=ax
+    )
+
+    if explained_variance is not None:
+        ax.set_xlabel(f"PC1 ({explained_variance[0] * 100:.0f}%)")
+        ax.set_ylabel(f"PC2 ({explained_variance[1] * 100:.0f}%)")
+
+    ax.set_title(title)
+    ax.legend(title="")
+
+    fig.tight_layout()
+
+    return fig
+
+
+def plot_cluster_profile(
+    z_means,
+    title="Cluster Means in Standardised Units (0 = Average Customer)",
+    ax=None
+):
+    """
+    Heatmap of each cluster's average on the clustering features, in
+    standardised units. For recency a positive value means a longer time
+    since the last order.
+    """
+    fig, ax = _resolve_axes(
+        ax,
+        figsize=(max(6, 1.4 * z_means.shape[1] + 2), max(3, 0.7 * z_means.shape[0] + 1.5))
+    )
+
+    _quiet_heatmap(z_means, annot=True, fmt=".2f", cmap="RdBu_r", center=0, ax=ax)
+
+    ax.set_title(title)
+    ax.set_ylabel("")
 
     fig.tight_layout()
 
