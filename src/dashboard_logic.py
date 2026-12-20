@@ -15,17 +15,22 @@ import pandas as pd
 from analysis import (
     analyze_discount_bands,
     bootstrap_margin_ci,
+    bootstrap_mean_ci,
     classify_margin_status,
     classify_products,
+    compare_group_correlations,
     consistently_loss_making,
     correlation_with_ci,
+    customer_rfm,
     discount_profit_by_group,
     discount_threshold,
     loss_concentration,
+    name_clusters,
     ols_robust,
     product_summary,
     profit_by_discount_level,
     profit_margin,
+    signed_log,
     summarise_by
 )
 
@@ -186,7 +191,7 @@ def group_overview(df, group, n_boot=500, seed=42, min_lines=MIN_LINES_FOR_STATU
     return table, company_margin
 
 
-def describe_groups(table, company_margin, noun="region"):
+def describe_groups(table, company_margin, noun="region", unit="order lines"):
     """
     Plain-English sentences summarising a ``group_overview`` table, so
     captions follow the filters instead of being typed in.
@@ -211,7 +216,7 @@ def describe_groups(table, company_margin, noun="region"):
 
     under = table.index[table["status"] == "Underperforming"].tolist()
     over = table.index[table["status"] == "Outperforming"].tolist()
-    thin = table.index[table["status"] == "Too few lines to judge"].tolist()
+    thin = table.index[table["status"].str.startswith("Too few")].tolist()
 
     if under:
         sentences.append(
@@ -227,7 +232,7 @@ def describe_groups(table, company_margin, noun="region"):
 
     if thin:
         sentences.append(
-            f"Too few order lines to judge: {', '.join(map(str, thin))}."
+            f"Too few {unit} to judge: {', '.join(map(str, thin))}."
         )
 
     gap = (table["sales_share_pct"] - table["profit_share_pct"]).dropna()
@@ -627,3 +632,388 @@ def describe_controlled_effect(effect):
         f"sub-category, region, segment and ship mode. The estimate changed by about "
         f"{abs(change):.0f}%: {verdict}"
     )
+
+
+# ----------------------------------------------------------------------
+# Customers
+# ----------------------------------------------------------------------
+
+MIN_CUSTOMERS_FOR_STATUS = 30
+
+
+def segment_overview(df, n_boot=500, seed=42, min_customers=MIN_CUSTOMERS_FOR_STATUS):
+    """
+    Customer segments (Consumer / Corporate / Home Office), judged per
+    customer rather than per order line.
+
+    Customers repeat, so order lines of one customer are not independent;
+    uncertainty here comes from resampling CUSTOMERS. Returns (table,
+    company_margin). The table is indexed by segment with customers,
+    total_sales, total_profit, orders, sales_per_customer,
+    mean_profit_per_customer and median_profit_per_customer (the mean with a
+    95% interval, mean_ci_low and mean_ci_high), profit_margin_pct with a 95%
+    interval (ci_low, ci_high), shares of sales and profit, and a status
+    against the selection's overall margin. A segment with fewer than
+    ``min_customers`` customers gets no intervals and the status "Too few
+    customers to judge".
+    """
+    customers = customer_rfm(df).rename(
+        columns={"monetary_sales": "sales", "monetary_profit": "profit"}
+    )
+
+    table = customers.groupby("segment").agg(
+        customers=("sales", "size"),
+        total_sales=("sales", "sum"),
+        total_profit=("profit", "sum"),
+        orders=("frequency", "sum"),
+        sales_per_customer=("sales", "mean"),
+        mean_profit_per_customer=("profit", "mean"),
+        median_profit_per_customer=("profit", "median")
+    )
+
+    table["profit_margin_pct"] = table["total_profit"] / table["total_sales"] * 100
+    table["sales_share_pct"] = table["total_sales"] / table["total_sales"].sum() * 100
+    table["profit_share_pct"] = table["total_profit"] / table["total_profit"].sum() * 100
+
+    margin_ci = bootstrap_margin_ci(customers, "segment", n_boot=n_boot, seed=seed)
+    mean_ci = bootstrap_mean_ci(customers, "segment", "profit", n_boot=n_boot, seed=seed)
+
+    table["ci_low"] = margin_ci["ci_low"]
+    table["ci_high"] = margin_ci["ci_high"]
+    table["mean_ci_low"] = mean_ci["ci_low"]
+    table["mean_ci_high"] = mean_ci["ci_high"]
+
+    company_margin = profit_margin(df)
+    table["status"] = classify_margin_status(table, company_margin)
+
+    thin = table["customers"] < min_customers
+    table.loc[thin, ["ci_low", "ci_high", "mean_ci_low", "mean_ci_high"]] = np.nan
+    table.loc[thin, "status"] = "Too few customers to judge"
+
+    return table, company_margin
+
+
+SEGMENT_TABLE_COLUMNS = {
+    "customers": "Customers",
+    "total_sales": "Sales",
+    "total_profit": "Profit",
+    "profit_margin_pct": "Margin (%)",
+    "ci_low": "Margin, 95% low (%)",
+    "ci_high": "Margin, 95% high (%)",
+    "status": "Status",
+    "mean_profit_per_customer": "Mean profit per customer",
+    "mean_ci_low": "Mean, 95% low",
+    "mean_ci_high": "Mean, 95% high",
+    "median_profit_per_customer": "Median profit per customer",
+    "sales_per_customer": "Sales per customer",
+    "sales_share_pct": "Share of sales (%)",
+    "profit_share_pct": "Share of profit (%)",
+    "orders": "Orders"
+}
+
+
+def format_segment_table(table):
+    """A ``segment_overview`` table with friendly names and rounded numbers."""
+    columns = [c for c in SEGMENT_TABLE_COLUMNS if c in table.columns]
+
+    shown = table[columns].rename(columns=SEGMENT_TABLE_COLUMNS).round(1)
+    shown.index.name = "Segment"
+
+    return shown
+
+
+def segment_discount_response(df, high_from=DEFAULT_HIGH_DISCOUNT):
+    """
+    How segments use discounts, and whether profit moves with discount
+    differently between them.
+
+    Returns a dict:
+      table        one row per segment: order_lines, average_discount_pct,
+                   high_discount_share_pct (discount >= high_from), and the
+                   Spearman correlation of discount with profit
+                   (profit_rho, profit_ci_low, profit_ci_high) and with
+                   quantity (quantity_rho)
+      differences  pairwise tests of whether the discount-profit correlation
+                   differs between segments (Fisher z, Holm-adjusted)
+    """
+    rows = []
+
+    for name, part in df.groupby("segment"):
+        profit = correlation_with_ci(part["discount"], part["profit"], method="spearman")
+        quantity = correlation_with_ci(part["discount"], part["quantity"], method="spearman")
+
+        rows.append(
+            {
+                "segment": name,
+                "order_lines": len(part),
+                "average_discount_pct": part["discount"].mean() * 100,
+                "high_discount_share_pct": (part["discount"] >= high_from).mean() * 100,
+                "profit_rho": profit["coefficient"],
+                "profit_ci_low": profit["ci_low"],
+                "profit_ci_high": profit["ci_high"],
+                "quantity_rho": quantity["coefficient"]
+            }
+        )
+
+    return {
+        "table": pd.DataFrame(rows).set_index("segment"),
+        "differences": compare_group_correlations(df, "segment", "discount", "profit")
+    }
+
+
+def describe_segment_discounts(response):
+    """Sentences on how segments differ in discount use and response."""
+    table = response["table"]
+    differences = response["differences"]
+
+    most = table["average_discount_pct"].idxmax()
+    least = table["average_discount_pct"].idxmin()
+
+    sentences = [
+        f"{most} receives the highest average discount ({table.loc[most, 'average_discount_pct']:.1f}%) "
+        f"and {least} the lowest ({table.loc[least, 'average_discount_pct']:.1f}%)."
+    ]
+
+    significant = differences[differences["significant"]] if len(differences) else differences
+
+    if len(significant) == 0:
+        sentences.append(
+            "No pair of segments differs significantly in how profit moves with discount "
+            "(Holm-adjusted), so there is no evidence for segment-specific discount rules here."
+        )
+    else:
+        pairs = "; ".join(
+            f"{row.group_1} vs {row.group_2} (difference {row.difference:+.2f})"
+            for row in significant.itertuples()
+        )
+        small = (significant["difference"].abs() < 0.10).all()
+
+        sentences.append(
+            f"Segments differ significantly in how profit moves with discount: {pairs}."
+            + (" Every difference is below 0.10 in correlation, which is small in practice." if small else "")
+        )
+
+    return sentences
+
+
+# ----------------------------------------------------------------------
+# Behavioural clusters
+# ----------------------------------------------------------------------
+
+CLUSTER_FEATURES = ["recency_days", "frequency", "monetary_sales", "monetary_profit"]
+
+MIN_CUSTOMERS_FOR_CLUSTERS = 60
+
+CLUSTER_ACTIONS = {
+    "Champions": "protect with retention and loyalty offers; they combine high value and recent activity.",
+    "High-value, lapsing": "make win-back a priority: high past value but a long time since the last order.",
+    "Lapsed": "use low-cost reactivation campaigns; do not discount heavily to win them back.",
+    "Low-value": "serve with low-cost, standard marketing; avoid discounts that erase the little margin they give.",
+    "Loss-making": "review the discounts and products these customers buy; their average profit is negative.",
+    "Core": "maintain standard engagement and watch for movement toward Champions or Lapsed."
+}
+
+
+def behavioural_clusters(
+    df,
+    reference_date,
+    k_range=(3, 4, 5, 6),
+    min_customers=MIN_CUSTOMERS_FOR_CLUSTERS,
+    seed=42,
+    n_stability=10
+):
+    """
+    K-Means behavioural clusters on RFM features, as in Notebook 08.
+
+    Recency is measured to ``reference_date`` (pass the same date for every
+    selection so recency keeps its meaning when filters change). Features
+    are log-transformed (signed log for profit) and standardised. The number
+    of clusters is the k in ``k_range`` with the highest silhouette score
+    among those whose smallest cluster holds at least 5% of customers.
+
+    Returns None if there are fewer than ``min_customers`` customers (or no
+    valid k), otherwise a dict with:
+      customers   RFM table with cluster and cluster_name
+      profile     one row per cluster name: size, shares, medians, margin
+      z_means     cluster means in standardised units (rows by name)
+      k, silhouette, k_table
+      stability_mean, stability_min   adjusted Rand index across seeds
+      pca         PC1, PC2, cluster_name per customer; explained_variance
+      segment_mix cluster by segment (row percentages); cramers_v
+    """
+    from scipy.stats import chi2_contingency
+    from sklearn.cluster import KMeans
+    from sklearn.decomposition import PCA
+    from sklearn.metrics import adjusted_rand_score, silhouette_score
+    from sklearn.preprocessing import StandardScaler
+
+    customers = customer_rfm(df, reference_date=reference_date)
+
+    if len(customers) < min_customers:
+        return None
+
+    transformed = pd.DataFrame(
+        {
+            "recency_days": np.log1p(customers["recency_days"].clip(lower=0)),
+            "frequency": np.log1p(customers["frequency"]),
+            "monetary_sales": np.log1p(customers["monetary_sales"].clip(lower=0)),
+            "monetary_profit": signed_log(customers["monetary_profit"])
+        },
+        index=customers.index
+    )
+
+    scaled = StandardScaler().fit_transform(transformed[CLUSTER_FEATURES])
+
+    rows = []
+
+    for k in k_range:
+        if k >= len(scaled):
+            continue
+
+        model = KMeans(n_clusters=k, random_state=seed, n_init=10).fit(scaled)
+        sizes = np.bincount(model.labels_, minlength=k)
+
+        rows.append(
+            {
+                "k": k,
+                "silhouette": float(silhouette_score(scaled, model.labels_)),
+                "smallest_cluster_pct": float(sizes.min() / len(scaled) * 100)
+            }
+        )
+
+    if not rows:
+        return None
+
+    k_table = pd.DataFrame(rows).set_index("k")
+
+    eligible = k_table[k_table["smallest_cluster_pct"] >= 5]
+    pool = eligible if len(eligible) else k_table
+    k = int(pool["silhouette"].idxmax())
+
+    final = KMeans(n_clusters=k, random_state=seed, n_init=10).fit(scaled)
+    labels = final.labels_
+
+    customers = customers.copy()
+    customers["cluster"] = labels
+
+    z_by_id = pd.DataFrame(scaled, columns=CLUSTER_FEATURES, index=customers.index)
+    z_means = z_by_id.groupby(labels).mean()
+    mean_profit = customers.groupby("cluster")["monetary_profit"].mean()
+
+    names = name_clusters(z_means, mean_profit)
+    customers["cluster_name"] = customers["cluster"].map(names)
+
+    z_means = z_means.rename(index=names)
+
+    stability = [
+        adjusted_rand_score(
+            labels,
+            KMeans(n_clusters=k, random_state=other, n_init=10).fit_predict(scaled)
+        )
+        for other in range(seed + 1, seed + 1 + n_stability)
+    ]
+
+    profile = customers.groupby("cluster_name").agg(
+        customers=("frequency", "size"),
+        median_recency_days=("recency_days", "median"),
+        median_orders=("frequency", "median"),
+        median_sales=("monetary_sales", "median"),
+        median_profit=("monetary_profit", "median"),
+        mean_profit=("monetary_profit", "mean"),
+        total_sales=("monetary_sales", "sum"),
+        total_profit=("monetary_profit", "sum")
+    )
+
+    profile["share_of_customers_pct"] = profile["customers"] / profile["customers"].sum() * 100
+    profile["share_of_sales_pct"] = profile["total_sales"] / profile["total_sales"].sum() * 100
+    profile["share_of_profit_pct"] = profile["total_profit"] / profile["total_profit"].sum() * 100
+    profile["margin_pct"] = profile["total_profit"] / profile["total_sales"] * 100
+    profile = profile.sort_values("total_profit", ascending=False)
+
+    pca = PCA(n_components=2, random_state=seed)
+    components = pca.fit_transform(scaled)
+
+    points = pd.DataFrame(
+        {"PC1": components[:, 0], "PC2": components[:, 1], "cluster_name": customers["cluster_name"].to_numpy()},
+        index=customers.index
+    )
+
+    counts = pd.crosstab(customers["cluster_name"], customers["segment"])
+    mix = counts.div(counts.sum(axis=1), axis=0) * 100
+
+    if min(counts.shape) < 2:
+        cramers_v = np.nan
+    else:
+        chi2 = chi2_contingency(counts)[0]
+        cramers_v = float(np.sqrt(chi2 / (counts.to_numpy().sum() * (min(counts.shape) - 1))))
+
+    return {
+        "customers": customers,
+        "profile": profile,
+        "z_means": z_means,
+        "k": k,
+        "silhouette": float(k_table.loc[k, "silhouette"]),
+        "k_table": k_table,
+        "stability_mean": float(np.mean(stability)),
+        "stability_min": float(np.min(stability)),
+        "pca": points,
+        "explained_variance": tuple(float(v) for v in pca.explained_variance_ratio_),
+        "segment_mix": mix,
+        "cramers_v": cramers_v
+    }
+
+
+def cluster_actions(profile):
+    """One suggested action per cluster, matched on the cluster's base name."""
+    actions = []
+
+    for name in profile.index:
+        base = name.split(" (cluster")[0]
+        actions.append(f"{name}: {CLUSTER_ACTIONS.get(base, 'review manually.')}")
+
+    return actions
+
+
+def describe_structure(result):
+    """Sentence on how much real structure the clustering found."""
+    silhouette = result["silhouette"]
+
+    strength = "weak" if silhouette < 0.25 else "moderate" if silhouette < 0.5 else "strong"
+
+    stable = result["stability_mean"] >= 0.8
+
+    return (
+        f"The clustering found {result['k']} groups with {strength} structure "
+        f"(silhouette {silhouette:.2f}); the grouping is "
+        + ("stable" if stable else "not very stable")
+        + f" across random starts (average agreement {result['stability_mean']:.2f}). "
+        + (
+            "Treat the clusters as a convenient partition rather than natural groups."
+            if strength == "weak" or not stable
+            else "The groups are reasonably well separated."
+        )
+    )
+
+
+CLUSTER_PROFILE_COLUMNS = {
+    "customers": "Customers",
+    "share_of_customers_pct": "Share of customers (%)",
+    "share_of_sales_pct": "Share of sales (%)",
+    "share_of_profit_pct": "Share of profit (%)",
+    "median_recency_days": "Median days since last order",
+    "median_orders": "Median orders",
+    "median_sales": "Median sales",
+    "median_profit": "Median profit",
+    "mean_profit": "Mean profit",
+    "margin_pct": "Margin (%)"
+}
+
+
+def format_cluster_profile(profile):
+    """A cluster profile with friendly names and rounded numbers."""
+    columns = [c for c in CLUSTER_PROFILE_COLUMNS if c in profile.columns]
+
+    shown = profile[columns].rename(columns=CLUSTER_PROFILE_COLUMNS).round(1)
+    shown.index.name = "Cluster"
+
+    return shown
