@@ -24,8 +24,15 @@ sys.path.insert(0, str(ROOT / "src"))
 from analysis import dataset_overview, mix_rate_decomposition  # noqa: E402
 from dashboard_logic import (  # noqa: E402
     apply_filters,
+    controlled_discount_effect,
     csv_bytes,
+    describe_controlled_effect,
+    describe_discounts,
     describe_groups,
+    discount_overview,
+    format_controlled_effect,
+    format_discount_bands,
+    format_discount_levels,
     format_group_table,
     format_product_table,
     group_overview,
@@ -36,8 +43,11 @@ from dashboard_logic import (  # noqa: E402
 )
 from data_processing import clean_data, load_data  # noqa: E402
 from visualisations import (  # noqa: E402
+    plot_discount_band_profitability,
+    plot_low_vs_high_discount_margin,
     plot_margin_heatmap,
     plot_margin_with_ci,
+    plot_profit_by_discount_level,
     plot_sales_vs_profit_share
 )
 
@@ -96,6 +106,18 @@ def sidebar_filters(df):
 def cached_group_overview(df, group):
     """Group table with confidence intervals; cached because the bootstrap takes a moment."""
     return group_overview(df, group)
+
+
+@st.cache_data(show_spinner="Analysing discounts...")
+def cached_discount_overview(df):
+    """Discount results for the selection."""
+    return discount_overview(df)
+
+
+@st.cache_data(show_spinner="Fitting the controlled model...")
+def cached_controlled_effect(df):
+    """Discount effect with and without controls for product mix."""
+    return controlled_discount_effect(df)
 
 
 @st.cache_data(show_spinner="Building product lists...")
@@ -386,6 +408,91 @@ def page_products(df, all_data):
     )
 
 
+def page_discounts(df, all_data):
+    st.header("Discounts and Profitability")
+    st.caption("Every figure follows the filters in the sidebar.")
+
+    overview = cached_discount_overview(df)
+
+    for sentence in describe_discounts(overview):
+        st.write(sentence)
+
+    threshold = overview["threshold"]["threshold_level"]
+    rho = overview["spearman"]["coefficient"]
+    high_from = overview["high_from"]
+
+    metrics = st.columns(4)
+    metrics[0].metric("Deterioration threshold", "None" if threshold is None else f"{threshold:.0%}")
+    metrics[1].metric("Spearman: discount vs profit", "n/a" if np.isnan(rho) else f"{rho:.2f}")
+    metrics[2].metric(f"Lines discounted {high_from:.0%}+", percent(overview["high_line_share_pct"]))
+    metrics[3].metric("Share of losses in those lines", percent(overview["high_loss_share_pct"]))
+
+    st.subheader("Profit by discount level")
+    show_figure(plot_profit_by_discount_level(overview["by_level"]))
+    st.dataframe(format_discount_levels(overview["by_level"]))
+
+    st.subheader("Profit by discount band")
+    st.caption(
+        "Bands group the exact levels into tiers. The chart shows the average profit per line; "
+        "the table also gives the median, which is less affected by a few extreme lines."
+    )
+    show_figure(plot_discount_band_profitability(overview["by_band"]))
+    st.dataframe(format_discount_bands(overview["by_band"]))
+
+    st.subheader("Where does heavy discounting hurt most?")
+    st.caption(
+        f"Margin on lines discounted below {high_from:.0%} against {high_from:.0%} or more, by sub-category. "
+        "If high-discount lines are worse inside most sub-categories, the effect is not just product mix."
+    )
+
+    by_subcategory = overview["by_subcategory"]
+
+    show_figure(plot_low_vs_high_discount_margin(by_subcategory, high_from=high_from))
+
+    sub_display = by_subcategory.rename(
+        columns={
+            "order_lines": "Order lines",
+            "average_discount": "Average discount",
+            "high_discount_share_pct": "High-discount lines (%)",
+            "profit_low_discount": "Profit, low discount",
+            "profit_high_discount": "Profit, high discount",
+            "margin_low_discount_pct": "Margin, low discount (%)",
+            "margin_high_discount_pct": "Margin, high discount (%)",
+            "spearman_discount_profit": "Spearman within sub-category"
+        }
+    ).round(2)
+
+    sub_display.index.name = "Sub-category"
+    st.dataframe(sub_display)
+
+    st.subheader("Does the effect survive comparing like with like?")
+    st.caption(
+        "Margin per line is modelled on discount, first alone and then with controls for sub-category, "
+        "region, segment and ship mode. Standard errors are clustered by customer."
+    )
+
+    effect = cached_controlled_effect(df)
+
+    if effect is None:
+        st.info(
+            "This selection has too little variation in discount, or too few customers, "
+            "to fit the controlled model."
+        )
+    else:
+        st.write(describe_controlled_effect(effect))
+        st.dataframe(format_controlled_effect(effect))
+
+    with st.expander("How to read this page"):
+        st.markdown(
+            """
+- **Deterioration threshold**: the lowest discount level at which total profit is negative and stays negative at every higher level. Discount takes only certain values, so the true tipping point lies between the last level before it and the threshold.
+- **Spearman correlation** is used because discount takes few values and profit is heavily skewed. With thousands of lines the p-value is almost always tiny; look at the size of the coefficient and its interval.
+- The comparison of sub-categories and the controlled model reduce, but do not remove, the risk that discounts go to products that were already low-margin. Unrecorded costs can still drive both.
+- Details and tests: Notebooks 02 and 07.
+            """
+        )
+
+
 def page_about(df, all_data):
     st.header("About the data")
 
@@ -411,6 +518,7 @@ PAGES = {
     "Executive Summary": page_executive_summary,
     "Regions": page_regions,
     "Products": page_products,
+    "Discounts": page_discounts,
     "About the data": page_about
 }
 
