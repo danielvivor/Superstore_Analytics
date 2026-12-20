@@ -308,3 +308,157 @@ def test_csv_bytes_round_trips():
     loaded = pd.read_csv(io.BytesIO(data), index_col=0)
     assert list(loaded.index) == list(shown.index)
     assert list(loaded.columns) == list(shown.columns)
+
+
+# ----------------------------------------------------------------------
+# Discounts
+# ----------------------------------------------------------------------
+
+from dashboard_logic import (  # noqa: E402
+    controlled_discount_effect,
+    describe_controlled_effect,
+    describe_discounts,
+    discount_overview,
+    format_controlled_effect,
+    format_discount_bands,
+    format_discount_levels
+)
+
+
+def make_discount_lines():
+    """Margin = 25% - 70% x discount, so lines are loss-making from 40% up."""
+    rows = []
+
+    for number, discount in enumerate([0.0, 0.1, 0.2, 0.4, 0.6] * 40):
+        sales = 100.0
+        rows.append(
+            {
+                "order_id": f"O{number}", "customer_id": f"C{number % 25}",
+                "order_date": pd.Timestamp("2020-06-01"),
+                "region": "West", "category": "Furniture", "segment": "Consumer",
+                "sub_category": "Tables" if number % 2 else "Chairs", "ship_mode": "Standard Class",
+                "sales": sales, "quantity": 3, "discount": discount, "profit": sales * (0.25 - 0.7 * discount)
+            }
+        )
+
+    return pd.DataFrame(rows)
+
+
+def test_discount_overview_finds_the_planted_threshold():
+    overview = discount_overview(make_discount_lines())
+
+    assert np.isclose(overview["threshold"]["threshold_level"], 0.4)
+    assert np.isclose(overview["threshold"]["last_level_before"], 0.2)
+    assert np.isclose(overview["high_from"], 0.4)
+    assert np.isclose(overview["high_line_share_pct"], 40.0)          # 0.4 and 0.6 of five levels
+    assert np.isclose(overview["high_loss_share_pct"], 100.0)         # every loss is a high-discount line
+    assert overview["margin_high_pct"] < 0 < overview["margin_low_pct"]
+    assert overview["spearman"]["coefficient"] < -0.8
+
+
+def test_discount_overview_falls_back_to_thirty_percent_without_a_threshold():
+    profitable = make_discount_lines()
+    profitable["profit"] = profitable["sales"] * 0.2
+
+    overview = discount_overview(profitable)
+
+    assert overview["threshold"]["threshold_level"] is None
+    assert overview["high_from"] == 0.30
+
+    text = " ".join(describe_discounts(overview))
+    assert "no deterioration threshold" in text
+
+
+def test_discount_overview_copes_with_a_single_discount_level():
+    one_level = make_discount_lines()
+    one_level = one_level[one_level["discount"] == 0.0]
+
+    overview = discount_overview(one_level)
+    sentences = describe_discounts(overview)
+
+    assert np.isnan(overview["spearman"]["coefficient"])
+    assert any("not enough variation" in sentence for sentence in sentences)
+    assert controlled_discount_effect(one_level) is None
+
+
+def test_describe_discounts_states_the_threshold_and_the_loss_concentration():
+    text = " ".join(describe_discounts(discount_overview(make_discount_lines())))
+
+    assert "negative relationship" in text
+    assert "negative from 40% upward" in text
+    assert "between 20% and 40%" in text
+    assert "hold 100.0% of all losses" in text
+    assert "association, not proof of cause" in text
+
+
+def make_confounded_lines(seed=0):
+    """
+    True effect of discount on margin is -0.5 per unit. But discounts are
+    concentrated in a sub-category that is already low-margin, so ignoring
+    sub-category overstates the effect.
+    """
+    rng = np.random.default_rng(seed)
+
+    rows = []
+
+    for number in range(2000):
+        sub = "Low" if number % 2 else "High"
+        discount = float(rng.choice([0.0, 0.4, 0.4])) if sub == "Low" else float(rng.choice([0.0, 0.0, 0.1]))
+        base = 0.00 if sub == "Low" else 0.30
+        sales = 100.0
+
+        rows.append(
+            {
+                "order_id": f"O{number}", "customer_id": f"C{number % 100}",
+                "order_date": pd.Timestamp("2020-06-01"),
+                "region": "West" if number % 3 else "East", "category": "Furniture", "segment": "Consumer",
+                "sub_category": sub, "ship_mode": "Standard Class",
+                "sales": sales, "quantity": 3, "discount": discount,
+                "profit": sales * (base - 0.5 * discount + float(rng.normal(0, 0.02)))
+            }
+        )
+
+    return pd.DataFrame(rows)
+
+
+def test_controlled_effect_removes_the_product_mix_distortion():
+    result = controlled_discount_effect(make_confounded_lines())
+
+    naive = result.loc["1. Discount only", "margin_change_pp_per_10pp_discount"]
+    controlled = result.iloc[-1]["margin_change_pp_per_10pp_discount"]
+
+    assert naive < -6.0                                    # exaggerated: about -8 pp
+    assert -5.5 < controlled < -4.5                        # recovers the true -5 pp per +10 points
+    assert result.iloc[-1]["ci_low"] < -5.0 < result.iloc[-1]["ci_high"]
+
+
+def test_controlled_effect_needs_enough_customers():
+    few = make_confounded_lines()
+    few["customer_id"] = "C1"
+
+    assert controlled_discount_effect(few) is None
+
+
+def test_discount_tables_get_readable_labels():
+    overview = discount_overview(make_discount_lines())
+
+    levels = format_discount_levels(overview["by_level"])
+    bands = format_discount_bands(overview["by_band"])
+
+    assert list(levels.index) == ["0%", "10%", "20%", "40%", "60%"]
+    assert levels.index.name == "Discount level"
+    assert levels.loc["60%", "Margin (%)"] == -17.0
+    assert bands.index.name == "Discount band"
+    assert "Median profit per line" in bands.columns
+
+
+def test_controlled_effect_sentence_and_table():
+    effect = controlled_discount_effect(make_confounded_lines())
+
+    shown = format_controlled_effect(effect)
+    sentence = describe_controlled_effect(effect)
+
+    assert "p-value" in shown.columns
+    assert shown["p-value"].map(type).eq(str).all()
+    assert "after comparing like with like" in sentence
+    assert "product mix" in sentence

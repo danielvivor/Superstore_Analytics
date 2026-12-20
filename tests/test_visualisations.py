@@ -106,6 +106,26 @@ def margin_matrix():
     )
 
 
+def by_level_table():
+    return pd.DataFrame(
+        {
+            "total_profit": [900.0, 400.0, 150.0, -80.0, -300.0],
+            "profit_margin_pct": [25.0, 18.0, 10.0, -4.0, -17.0]
+        },
+        index=pd.Index([0.0, 0.1, 0.2, 0.4, 0.6], name="discount")
+    )
+
+
+def low_vs_high_table():
+    return pd.DataFrame(
+        {
+            "margin_low_discount_pct": [12.0, 8.0, 15.0],
+            "margin_high_discount_pct": [-20.0, np.nan, 2.0]
+        },
+        index=pd.Index(["Tables", "Chairs", "Phones"], name="sub_category")
+    )
+
+
 CASES = {
     "plot_category_profit_margin": lambda: viz.plot_category_profit_margin(category_summary()),
     "plot_subcategory_profit_margin": lambda: viz.plot_subcategory_profit_margin(subcategory_summary()),
@@ -119,7 +139,9 @@ CASES = {
     "plot_margin_with_ci (no status, no reference)": lambda: viz.plot_margin_with_ci(margin_ci_table().drop(columns="status")),
     "plot_margin_with_ci (group without an interval)": lambda: viz.plot_margin_with_ci(margin_ci_table_with_thin_group(), company_margin=4.0),
     "plot_sales_vs_profit_share": lambda: viz.plot_sales_vs_profit_share(share_table()),
-    "plot_margin_heatmap": lambda: viz.plot_margin_heatmap(margin_matrix())
+    "plot_margin_heatmap": lambda: viz.plot_margin_heatmap(margin_matrix()),
+    "plot_profit_by_discount_level": lambda: viz.plot_profit_by_discount_level(by_level_table()),
+    "plot_low_vs_high_discount_margin": lambda: viz.plot_low_vs_high_discount_margin(low_vs_high_table(), high_from=0.3)
 }
 
 
@@ -175,5 +197,28 @@ def test_margin_plot_labels_groups_in_order_of_margin():
     labels = [tick.get_text() for tick in figure.axes[0].get_xticklabels()]
 
     assert labels == ["West", "East", "Central"]
+
+    plt.close(figure)
+
+
+def test_discount_level_plot_colours_bars_by_sign():
+    figure = viz.plot_profit_by_discount_level(by_level_table())
+
+    bars = figure.axes[0].patches
+    colours = [matplotlib.colors.to_hex(bar.get_facecolor()) for bar in bars]
+
+    assert colours[:3] == [matplotlib.colors.to_hex("seagreen")] * 3
+    assert colours[3:] == [matplotlib.colors.to_hex("firebrick")] * 2
+    assert [tick.get_text() for tick in figure.axes[0].get_xticklabels()][0] == "0%"
+
+    plt.close(figure)
+
+
+def test_low_vs_high_plot_states_the_threshold_in_its_legend():
+    figure = viz.plot_low_vs_high_discount_margin(low_vs_high_table(), high_from=0.3)
+
+    legend = [text.get_text() for text in figure.axes[0].get_legend().get_texts()]
+
+    assert legend == ["Discount below 30%", "Discount 30% or more"]
 
     plt.close(figure)
