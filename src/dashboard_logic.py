@@ -12,6 +12,13 @@ has profit < 0, and profit margin is sum(profit) / sum(sales).
 import numpy as np
 import pandas as pd
 
+from analysis import (
+    bootstrap_margin_ci,
+    classify_margin_status,
+    profit_margin,
+    summarise_by
+)
+
 
 def apply_filters(
     df,
@@ -122,3 +129,145 @@ def kpi_changes(df):
         "discount_pp": now["average_discount_pct"] - before["average_discount_pct"],
         "loss_share_pp": now["loss_making_share_pct"] - before["loss_making_share_pct"]
     }
+
+
+MIN_LINES_FOR_STATUS = 30
+
+
+def group_overview(df, group, n_boot=500, seed=42, min_lines=MIN_LINES_FOR_STATUS):
+    """
+    Performance of each value of ``group`` (region, category, ...).
+
+    Returns (table, company_margin). The table is indexed by group and has
+    total_sales, total_profit, order_lines, orders, profit_margin_pct
+    (sum(profit) / sum(sales) * 100), loss_making_share_pct, the group's
+    share of the selection's sales and profit, a 95% bootstrap interval for
+    the margin (ci_low, ci_high) and a status:
+
+    Underperforming : the whole interval is below the selection's margin
+    Outperforming   : the whole interval is above it
+    In line with company : the interval contains it
+
+    Intervals resample order lines, which treats lines as independent, so
+    they are somewhat optimistic. company_margin is the margin of the
+    selection passed in, so it changes with the filters.
+
+    A bootstrap interval from only a handful of lines is misleadingly
+    narrow, so a group with fewer than ``min_lines`` order lines gets no
+    interval and the status "Too few lines to judge". This matters on the
+    dashboard, where filters can shrink a group to almost nothing.
+    """
+    table = summarise_by(df, group)
+
+    table["orders"] = df.groupby(group)["order_id"].nunique()
+    table["sales_share_pct"] = table["total_sales"] / table["total_sales"].sum() * 100
+    table["profit_share_pct"] = table["total_profit"] / table["total_profit"].sum() * 100
+
+    intervals = bootstrap_margin_ci(df, group, n_boot=n_boot, seed=seed)
+    table = table.join(intervals[["ci_low", "ci_high"]])
+
+    company_margin = profit_margin(df)
+    table["status"] = classify_margin_status(table, company_margin)
+
+    too_few = table["order_lines"] < min_lines
+    table.loc[too_few, ["ci_low", "ci_high"]] = np.nan
+    table.loc[too_few, "status"] = "Too few lines to judge"
+
+    return table, company_margin
+
+
+def describe_groups(table, company_margin, noun="region"):
+    """
+    Plain-English sentences summarising a ``group_overview`` table, so
+    captions follow the filters instead of being typed in.
+    """
+    margins = table["profit_margin_pct"].dropna()
+
+    if margins.empty:
+        return [f"No {noun} has any sales in the current selection."]
+
+    best, worst = margins.idxmax(), margins.idxmin()
+
+    if len(margins) == 1:
+        sentences = [
+            f"Only one {noun} is in the selection: {best}, with a margin of "
+            f"{margins[best]:.1f}%."
+        ]
+    else:
+        sentences = [
+            f"Highest margin: {best} ({margins[best]:.1f}%). Lowest: {worst} "
+            f"({margins[worst]:.1f}%). Overall margin: {company_margin:.1f}%."
+        ]
+
+    under = table.index[table["status"] == "Underperforming"].tolist()
+    over = table.index[table["status"] == "Outperforming"].tolist()
+    thin = table.index[table["status"] == "Too few lines to judge"].tolist()
+
+    if under:
+        sentences.append(
+            f"Clearly below the overall margin (95% interval entirely below it): {', '.join(map(str, under))}."
+        )
+    else:
+        sentences.append(f"No {noun} is clearly below the overall margin once uncertainty is allowed for.")
+
+    if over:
+        sentences.append(
+            f"Clearly above the overall margin: {', '.join(map(str, over))}."
+        )
+
+    if thin:
+        sentences.append(
+            f"Too few order lines to judge: {', '.join(map(str, thin))}."
+        )
+
+    gap = (table["sales_share_pct"] - table["profit_share_pct"]).dropna()
+
+    if len(gap) > 1 and gap.max() >= 1:
+        name = gap.idxmax()
+        sentences.append(
+            f"Largest gap between share of sales and share of profit: {name} "
+            f"({table.loc[name, 'sales_share_pct']:.1f}% of sales, "
+            f"{table.loc[name, 'profit_share_pct']:.1f}% of profit)."
+        )
+
+    return sentences
+
+
+def margin_matrix(df, rows, columns):
+    """
+    Profit margin (sum(profit) / sum(sales) * 100) for every combination
+    of two columns, as a table with ``rows`` down the side and ``columns``
+    across the top. Combinations with no sales are NaN.
+    """
+    profit = df.pivot_table(index=rows, columns=columns, values="profit", aggfunc="sum")
+    sales = df.pivot_table(index=rows, columns=columns, values="sales", aggfunc="sum")
+
+    return profit / sales.where(sales > 0) * 100
+
+
+GROUP_TABLE_COLUMNS = {
+    "total_sales": "Sales",
+    "total_profit": "Profit",
+    "profit_margin_pct": "Margin (%)",
+    "ci_low": "Margin, 95% low (%)",
+    "ci_high": "Margin, 95% high (%)",
+    "status": "Status",
+    "loss_making_share_pct": "Loss-making lines (%)",
+    "sales_share_pct": "Share of sales (%)",
+    "profit_share_pct": "Share of profit (%)",
+    "orders": "Orders",
+    "order_lines": "Order lines"
+}
+
+
+def format_group_table(table, index_label):
+    """
+    A ``group_overview`` table with friendly column names, a sensible
+    column order and rounded numbers, ready to show on a page.
+    """
+    columns = [column for column in GROUP_TABLE_COLUMNS if column in table.columns]
+
+    shown = table[columns].rename(columns=GROUP_TABLE_COLUMNS).round(1)
+    shown.index.name = index_label
+
+    return shown
