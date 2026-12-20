@@ -72,6 +72,40 @@ def customer_clusters():
     )
 
 
+def margin_ci_table():
+    return pd.DataFrame(
+        {
+            "profit_margin_pct": [8.0, 4.0, -3.0],
+            "ci_low": [6.0, 1.0, -7.0],
+            "ci_high": [10.0, 7.0, 1.0],
+            "status": ["Outperforming", "In line with company", "Underperforming"]
+        },
+        index=pd.Index(["West", "East", "Central"], name="region")
+    )
+
+
+def margin_ci_table_with_thin_group():
+    table = margin_ci_table()
+    table.loc["Central", ["ci_low", "ci_high"]] = np.nan
+    table.loc["Central", "status"] = "Too few lines to judge"
+    return table
+
+
+def share_table():
+    return pd.DataFrame(
+        {"sales_share_pct": [50.0, 30.0, 20.0], "profit_share_pct": [70.0, 35.0, -5.0]},
+        index=pd.Index(["West", "East", "Central"], name="region")
+    )
+
+
+def margin_matrix():
+    return pd.DataFrame(
+        [[10.0, 5.0, np.nan], [2.0, -4.0, 8.0]],
+        index=pd.Index(["West", "East"], name="region"),
+        columns=pd.Index(["Furniture", "Office Supplies", "Technology"], name="category")
+    )
+
+
 CASES = {
     "plot_category_profit_margin": lambda: viz.plot_category_profit_margin(category_summary()),
     "plot_subcategory_profit_margin": lambda: viz.plot_subcategory_profit_margin(subcategory_summary()),
@@ -79,7 +113,13 @@ CASES = {
     "plot_regional_profit_margin": lambda: viz.plot_regional_profit_margin(regional_performance()),
     "plot_sales_profit_by_region": lambda: viz.plot_sales_profit_by_region(regional_performance()),
     "plot_customer_clusters": lambda: viz.plot_customer_clusters(customer_clusters()),
-    "plot_confusion_matrix": lambda: viz.plot_confusion_matrix(np.array([[50, 10], [5, 35]]))
+    "plot_confusion_matrix": lambda: viz.plot_confusion_matrix(np.array([[50, 10], [5, 35]])),
+    "plot_margin_with_ci (vertical)": lambda: viz.plot_margin_with_ci(margin_ci_table(), company_margin=4.0),
+    "plot_margin_with_ci (horizontal)": lambda: viz.plot_margin_with_ci(margin_ci_table(), company_margin=4.0, horizontal=True),
+    "plot_margin_with_ci (no status, no reference)": lambda: viz.plot_margin_with_ci(margin_ci_table().drop(columns="status")),
+    "plot_margin_with_ci (group without an interval)": lambda: viz.plot_margin_with_ci(margin_ci_table_with_thin_group(), company_margin=4.0),
+    "plot_sales_vs_profit_share": lambda: viz.plot_sales_vs_profit_share(share_table()),
+    "plot_margin_heatmap": lambda: viz.plot_margin_heatmap(margin_matrix())
 }
 
 
@@ -110,5 +150,30 @@ def test_regional_sales_and_profit_titles_follow_the_metric():
     figure = viz.plot_sales_profit_by_region(regional_performance(), metric="total_sales")
 
     assert figure.axes[0].get_title() == "Sales by Region"
+
+    plt.close(figure)
+
+
+def test_margin_plot_colours_points_by_status():
+    figure = viz.plot_margin_with_ci(margin_ci_table(), company_margin=4.0)
+
+    colours = {
+        matplotlib.colors.to_hex(line.get_color())
+        for line in figure.axes[0].get_lines()
+        if line.get_marker() == "o"
+    }
+
+    assert matplotlib.colors.to_hex("firebrick") in colours
+    assert matplotlib.colors.to_hex("seagreen") in colours
+
+    plt.close(figure)
+
+
+def test_margin_plot_labels_groups_in_order_of_margin():
+    figure = viz.plot_margin_with_ci(margin_ci_table())
+
+    labels = [tick.get_text() for tick in figure.axes[0].get_xticklabels()]
+
+    assert labels == ["West", "East", "Central"]
 
     plt.close(figure)

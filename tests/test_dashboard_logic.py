@@ -111,3 +111,127 @@ def test_kpi_changes_is_none_without_a_previous_year():
 
     assert kpi_changes(apply_filters(df, years=[2021])) is None
     assert kpi_changes(apply_filters(df, years=[2020, 2021]).iloc[0:0]) is None
+
+
+# ----------------------------------------------------------------------
+# Group overview, captions and margin matrix
+# ----------------------------------------------------------------------
+
+from dashboard_logic import describe_groups, format_group_table, group_overview, margin_matrix  # noqa: E402
+
+
+def make_regions(seed=0):
+    """Three regions with clearly different margins and one tiny region."""
+    rng = np.random.default_rng(seed)
+
+    rows = []
+    order = 0
+
+    for region, margin, count in [("Good", 0.25, 400), ("Typical", 0.10, 400), ("Poor", -0.15, 400), ("Tiny", 0.0, 3)]:
+        for _ in range(count):
+            sales = float(np.exp(rng.normal(4, 0.5)))
+            rows.append(
+                {
+                    "order_id": f"O{order // 2}",
+                    "order_date": pd.Timestamp("2020-06-01"),
+                    "region": region,
+                    "category": "Furniture" if order % 2 else "Technology",
+                    "segment": "Consumer",
+                    "sales": sales,
+                    "profit": sales * (margin + float(rng.normal(0, 0.05))),
+                    "discount": 0.0
+                }
+            )
+            order += 1
+
+    return pd.DataFrame(rows)
+
+
+def test_group_overview_basics():
+    df = make_regions()
+    table, company = group_overview(df, "region")
+
+    assert np.isclose(company, df["profit"].sum() / df["sales"].sum() * 100)
+    assert np.isclose(table["sales_share_pct"].sum(), 100)
+    assert np.isclose(table["profit_share_pct"].sum(), 100)
+
+    good = df[df["region"] == "Good"]
+    assert np.isclose(table.loc["Good", "profit_margin_pct"], good["profit"].sum() / good["sales"].sum() * 100)
+    assert table.loc["Good", "orders"] == good["order_id"].nunique()
+
+
+def test_group_overview_status_uses_the_interval():
+    table, _ = group_overview(make_regions(), "region")
+
+    assert table.loc["Good", "status"] == "Outperforming"
+    assert table.loc["Poor", "status"] == "Underperforming"
+    assert table.loc["Tiny", "status"] == "Too few lines to judge"    # three lines: no honest interval
+    assert table.loc[["Good", "Poor"], ["ci_low", "ci_high"]].notna().all().all()
+    assert table.loc["Tiny", ["ci_low", "ci_high"]].isna().all()
+
+
+def test_group_overview_follows_the_selection():
+    df = make_regions()
+    _, company_all = group_overview(df, "region")
+    _, company_good = group_overview(df[df["region"] == "Good"], "region")
+
+    assert not np.isclose(company_all, company_good)
+
+
+def test_describe_groups_names_the_extremes_and_the_laggards():
+    table, company = group_overview(make_regions(), "region")
+
+    text = " ".join(describe_groups(table, company, noun="region"))
+
+    assert "Highest margin: Good" in text
+    assert "Lowest: Poor" in text
+    assert "Poor" in text.split("Clearly below")[1]
+
+
+def test_describe_groups_handles_one_group_and_no_underperformers():
+    df = make_regions()
+    table, company = group_overview(df[df["region"] == "Good"], "region")
+
+    sentences = describe_groups(table, company, noun="region")
+
+    assert sentences[0].startswith("Only one region")
+    assert any("No region is clearly below" in sentence for sentence in sentences)
+
+
+def test_margin_matrix_is_a_ratio_of_sums_and_blank_where_nothing_sold():
+    df = make_lines()
+    matrix = margin_matrix(df, "region", "category")
+
+    west_furniture = df[(df["region"] == "West") & (df["category"] == "Furniture")]
+    expected = west_furniture["profit"].sum() / west_furniture["sales"].sum() * 100
+
+    assert np.isclose(matrix.loc["West", "Furniture"], expected)
+
+    trimmed = df[~((df["region"] == "East") & (df["category"] == "Furniture"))]
+    assert np.isnan(margin_matrix(trimmed, "region", "category").loc["East", "Furniture"])
+
+
+def test_minimum_lines_can_be_changed():
+    table, _ = group_overview(make_regions(), "region", min_lines=2)
+
+    assert table.loc["Tiny", "status"] != "Too few lines to judge"
+
+
+def test_describe_groups_mentions_groups_with_too_few_lines():
+    table, company = group_overview(make_regions(), "region")
+
+    text = " ".join(describe_groups(table, company, noun="region"))
+
+    assert "Too few order lines to judge: Tiny" in text
+
+
+def test_format_group_table_renames_orders_and_rounds():
+    table, _ = group_overview(make_regions(), "region")
+
+    shown = format_group_table(table, "Region")
+
+    assert shown.index.name == "Region"
+    assert list(shown.columns)[:3] == ["Sales", "Profit", "Margin (%)"]
+    assert "Status" in shown.columns
+    assert (shown["Margin (%)"] == shown["Margin (%)"].round(1)).all()
+    assert len(shown) == len(table)
