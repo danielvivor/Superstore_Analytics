@@ -235,3 +235,76 @@ def test_format_group_table_renames_orders_and_rounds():
     assert "Status" in shown.columns
     assert (shown["Margin (%)"] == shown["Margin (%)"].round(1)).all()
     assert len(shown) == len(table)
+
+
+# ----------------------------------------------------------------------
+# Products
+# ----------------------------------------------------------------------
+
+from dashboard_logic import csv_bytes, format_product_table, product_lists  # noqa: E402
+
+
+def make_product_lines():
+    rows = []
+
+    def add(product, profits, sales=100.0):
+        for profit in profits:
+            rows.append(
+                {
+                    "product_id": product, "product_name": f"{product} name",
+                    "category": "Furniture", "sub_category": "Tables",
+                    "sales": sales, "profit": float(profit), "discount": 0.2
+                }
+            )
+
+    add("LOSER", [-10] * 6)
+    add("MIXED", [-50] * 3 + [10] * 3)
+    add("THIN", [-20] * 3)
+    for number in range(1, 7):
+        add(f"GOOD{number}", [100 * (0.10 + 0.05 * number)] * 6)
+
+    return pd.DataFrame(rows)
+
+
+def test_product_lists_find_the_planted_losers_and_ignore_thin_products():
+    result = product_lists(make_product_lines())
+
+    assert set(result["consistent"].index) == {"LOSER", "MIXED"}
+    assert result["assessed"] == 8                            # THIN has only 3 lines
+    assert result["classified"].loc["THIN", "recommendation"] == "Not assessed (too few lines)"
+    assert result["concentration"]["n_loss_products"] == 3
+    assert "cumulative_share" not in result["concentration"]
+
+
+def test_product_lists_follow_the_selection():
+    df = make_product_lines()
+
+    narrow = df[df["product_id"] != "LOSER"]
+
+    assert set(product_lists(narrow)["consistent"].index) == {"MIXED"}
+
+
+def test_format_product_table_shows_discount_as_a_percentage():
+    result = product_lists(make_product_lines())
+
+    shown = format_product_table(result["classified"])
+
+    assert shown.index.name == "Product ID"
+    assert "Recommendation" in shown.columns
+    assert np.isclose(shown.loc["LOSER", "Average discount (%)"], 20.0)
+    assert shown.loc["LOSER", "Margin (%)"] == -10.0
+
+
+def test_csv_bytes_round_trips():
+    import io
+
+    result = product_lists(make_product_lines())
+    shown = format_product_table(result["consistent"])
+
+    data = csv_bytes(shown)
+
+    assert isinstance(data, bytes)
+
+    loaded = pd.read_csv(io.BytesIO(data), index_col=0)
+    assert list(loaded.index) == list(shown.index)
+    assert list(loaded.columns) == list(shown.columns)
