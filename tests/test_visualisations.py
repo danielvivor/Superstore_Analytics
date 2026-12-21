@@ -157,6 +157,14 @@ def cluster_z_means():
     )
 
 
+def mode_by_days():
+    return pd.DataFrame(
+        [[0, 0, 5, 20, 40, 10], [0, 8, 30, 12, 0, 0], [40, 0, 0, 0, 0, 0]],
+        index=pd.Index(["Standard Class", "First Class", "Same Day"], name="ship_mode"),
+        columns=pd.Index([2, 3, 4, 5, 6, 7], name="days_to_ship")
+    )
+
+
 CASES = {
     "plot_category_profit_margin": lambda: viz.plot_category_profit_margin(category_summary()),
     "plot_subcategory_profit_margin": lambda: viz.plot_subcategory_profit_margin(subcategory_summary()),
@@ -177,6 +185,7 @@ CASES = {
     ),
     "plot_cluster_scatter": lambda: viz.plot_cluster_scatter(cluster_points(), explained_variance=(0.5, 0.3)),
     "plot_cluster_profile": lambda: viz.plot_cluster_profile(cluster_z_means()),
+    "plot_count_heatmap": lambda: viz.plot_count_heatmap(mode_by_days(), title="Orders by ship mode and days to ship"),
     "plot_profit_by_discount_level": lambda: viz.plot_profit_by_discount_level(by_level_table()),
     "plot_low_vs_high_discount_margin": lambda: viz.plot_low_vs_high_discount_margin(low_vs_high_table(), high_from=0.3)
 }
