@@ -33,6 +33,7 @@ from dashboard_logic import (  # noqa: E402
     describe_discounts,
     describe_groups,
     describe_segment_discounts,
+    describe_shipping,
     describe_structure,
     discount_overview,
     format_cluster_profile,
@@ -42,17 +43,20 @@ from dashboard_logic import (  # noqa: E402
     format_group_table,
     format_product_table,
     format_segment_table,
+    format_shipping_table,
     group_overview,
     kpi_changes,
     kpi_summary,
     margin_matrix,
     product_lists,
     segment_discount_response,
-    segment_overview
+    segment_overview,
+    shipping_overview
 )
 from data_processing import clean_data, load_data  # noqa: E402
 from visualisations import (  # noqa: E402
     plot_cluster_profile,
+    plot_count_heatmap,
     plot_cluster_scatter,
     plot_discount_band_profitability,
     plot_low_vs_high_discount_margin,
@@ -148,6 +152,12 @@ def cached_segment_discounts(df):
 def cached_clusters(df, reference_date):
     """K-Means clusters on recency, frequency and monetary value."""
     return behavioural_clusters(df, reference_date)
+
+
+@st.cache_data(show_spinner="Analysing shipping...")
+def cached_shipping_overview(df):
+    """Ship mode results at order level, with intervals."""
+    return shipping_overview(df)
 
 
 @st.cache_data(show_spinner="Building product lists...")
@@ -647,6 +657,123 @@ def page_customers(df, all_data):
         )
 
 
+def page_shipping(df, all_data):
+    st.header("Shipping")
+    st.caption(
+        "Every figure follows the filters in the sidebar. Ship mode and shipping time belong to the "
+        "order, so shipping is analysed per order, not per order line."
+    )
+
+    overview = cached_shipping_overview(df)
+
+    for sentence in describe_shipping(overview):
+        st.write(sentence)
+
+    by_mode = overview["by_mode"]
+    company_margin = overview["company_margin"]
+
+    st.subheader("Ship mode performance")
+    st.dataframe(format_shipping_table(by_mode))
+
+    left, right = st.columns(2)
+
+    with left:
+        show_figure(
+            plot_margin_with_ci(
+                by_mode, company_margin=company_margin,
+                title="Profit margin by ship mode (95% interval)"
+            )
+        )
+
+    with right:
+        show_figure(
+            plot_count_heatmap(
+                overview["days_by_mode"], title="Orders by ship mode and days to ship"
+            )
+        )
+
+    st.subheader("Expedited against Standard Class")
+    st.caption(
+        "Expedited here means every mode other than Standard Class (a working definition). "
+        "Margins carry a 95% interval from resampling orders."
+    )
+
+    service = overview["service"]
+
+    st.dataframe(format_shipping_table(service, index_label="Service"))
+
+    if len(service) > 1:
+        show_figure(
+            plot_margin_with_ci(
+                service, company_margin=company_margin,
+                title="Profit margin: expedited vs Standard Class (95% interval)"
+            )
+        )
+
+    st.subheader("Does shipping speed relate to profit?")
+    st.caption(
+        "Days to ship is largely set by the ship mode, so the first row mixes the two. The rows "
+        "'Within ...' compare orders sent the same way, which separates speed from mode."
+    )
+
+    speed = overview["speed_profit"].copy()
+    speed["p_value"] = speed["p_value"].map("{:.2g}".format)
+
+    st.dataframe(
+        speed.rename(
+            columns={
+                "coefficient": "Spearman",
+                "ci_low": "95% low",
+                "ci_high": "95% high",
+                "p_value": "p-value",
+                "n": "Orders",
+                "effect_size": "Effect size"
+            }
+        ).round(3)
+    )
+
+    st.subheader("Do regions ship at different speeds?")
+
+    regional = overview["regional_days"]
+
+    left, right = st.columns(2)
+
+    with left:
+        show_figure(
+            plot_mean_with_ci(
+                regional, "mean", "ci_low", "ci_high", median="median",
+                title="Average days to ship by region (95% interval)", ylabel="Days to ship"
+            )
+        )
+
+    with right:
+        st.dataframe(
+            regional.rename(
+                columns={"n": "Orders", "mean": "Mean days", "median": "Median days",
+                         "ci_low": "95% low", "ci_high": "95% high"}
+            ).round(2)
+        )
+
+        if overview["regional_effect"] is not None:
+            effect = overview["regional_effect"]
+            st.write(
+                f"Kruskal-Wallis effect size for days to ship by region: {effect['effect_size']} "
+                f"(epsilon-squared {effect['epsilon_squared']:.3f}). "
+                "A small gap in days may be statistically detectable but not operationally relevant."
+            )
+
+    with st.expander("Limitations and how to read this page"):
+        st.markdown(
+            """
+- **There is no shipping cost in the data.** The financial effect of a ship mode can only be judged through the profit and margin recorded, not through what shipping cost or what the customer was charged for it.
+- **Days to ship is order-to-ship time**, not delivery time, so it does not measure what the customer experienced.
+- **Customers choose their ship mode**, so differences between modes may reflect who chooses them and what they buy. The margin comparison does not adjust for that.
+- A mode with fewer than 30 orders in the selection is marked *Too few orders to judge*.
+- Details and tests: Notebooks 06 and 07.
+            """
+        )
+
+
 def page_about(df, all_data):
     st.header("About the data")
 
@@ -674,6 +801,7 @@ PAGES = {
     "Products": page_products,
     "Discounts": page_discounts,
     "Customers": page_customers,
+    "Shipping": page_shipping,
     "About the data": page_about
 }
 
