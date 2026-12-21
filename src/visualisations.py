@@ -423,7 +423,8 @@ STATUS_COLOURS = {
     "Outperforming": "seagreen",
     "In line with company": "grey",
     "Too few lines to judge": "lightgrey",
-    "Too few customers to judge": "lightgrey"
+    "Too few customers to judge": "lightgrey",
+    "Too few orders to judge": "lightgrey"
 }
 
 
@@ -777,6 +778,35 @@ def plot_cluster_profile(
 
     ax.set_title(title)
     ax.set_ylabel("")
+
+    fig.tight_layout()
+
+    return fig
+
+
+# ==========================================================
+# SHIPPING VIEWS
+# ==========================================================
+
+def plot_count_heatmap(
+    table,
+    title="Orders",
+    ax=None
+):
+    """
+    Heatmap of counts for a two-way table (for example orders by ship mode
+    and days to ship). Darker cells have more orders.
+    """
+    fig, ax = _resolve_axes(
+        ax,
+        figsize=(max(6, 0.9 * table.shape[1] + 3), max(3, 0.6 * table.shape[0] + 1.5))
+    )
+
+    sns.heatmap(table, annot=True, fmt="d", cmap="Blues", ax=ax)
+
+    ax.set_title(title)
+    ax.set_xlabel((table.columns.name or "").replace("_", " ").title())
+    ax.set_ylabel((table.index.name or "").replace("_", " ").title())
 
     fig.tight_layout()
 
