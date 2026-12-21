@@ -24,9 +24,11 @@ from analysis import (
     customer_rfm,
     discount_profit_by_group,
     discount_threshold,
+    kruskal_effect,
     loss_concentration,
     name_clusters,
     ols_robust,
+    order_table,
     product_summary,
     profit_by_discount_level,
     profit_margin,
@@ -1015,5 +1017,227 @@ def format_cluster_profile(profile):
 
     shown = profile[columns].rename(columns=CLUSTER_PROFILE_COLUMNS).round(1)
     shown.index.name = "Cluster"
+
+    return shown
+
+
+# ----------------------------------------------------------------------
+# Shipping
+# ----------------------------------------------------------------------
+
+MIN_ORDERS_FOR_STATUS = 30
+
+
+def shipping_overview(df, n_boot=500, seed=42, min_orders=MIN_ORDERS_FOR_STATUS):
+    """
+    Shipping results at ORDER level (ship mode and days to ship belong to
+    the order, so the lines of one order are not independent observations).
+
+    Returns a dict:
+      orders          one row per order (analysis.order_table)
+      company_margin  margin of the selection
+      by_mode         one row per ship mode: orders, shares, sales, profit,
+                      profit_margin_pct with a 95% interval from resampling
+                      orders (ci_low, ci_high), loss_making_orders_pct,
+                      average_days_to_ship, average_discount, and a status
+                      against the selection's margin. A mode with fewer than
+                      ``min_orders`` orders gets no interval and the status
+                      "Too few orders to judge".
+      service         Standard Class against every other mode combined
+                      ("expedited": a working definition), with intervals
+      days_by_mode    orders by ship mode and days to ship
+      mode_days       how strongly ship mode determines days to ship
+                      (Kruskal-Wallis effect size), or None with one mode
+      speed_profit    Spearman correlation of days to ship with profit, for
+                      all orders and within each mode
+      regional_days   mean days to ship by region with a 95% interval
+      regional_effect Kruskal-Wallis effect size for days to ship by
+                      region, or None with one region
+    """
+    orders = order_table(df)
+
+    company_margin = profit_margin(orders)
+
+    by_mode = orders.groupby("ship_mode").agg(
+        orders=("profit", "size"),
+        total_sales=("sales", "sum"),
+        total_profit=("profit", "sum"),
+        median_profit_per_order=("profit", "median"),
+        loss_making_orders_pct=("is_loss_making_order", lambda s: s.mean() * 100),
+        average_days_to_ship=("days_to_ship", "mean"),
+        average_discount=("average_discount", "mean")
+    )
+
+    by_mode["profit_margin_pct"] = by_mode["total_profit"] / by_mode["total_sales"] * 100
+    by_mode["share_of_orders_pct"] = by_mode["orders"] / by_mode["orders"].sum() * 100
+    by_mode["sales_share_pct"] = by_mode["total_sales"] / by_mode["total_sales"].sum() * 100
+    by_mode["profit_share_pct"] = by_mode["total_profit"] / by_mode["total_profit"].sum() * 100
+
+    intervals = bootstrap_margin_ci(orders, "ship_mode", n_boot=n_boot, seed=seed)
+    by_mode["ci_low"] = intervals["ci_low"]
+    by_mode["ci_high"] = intervals["ci_high"]
+    by_mode["status"] = classify_margin_status(by_mode, company_margin)
+
+    thin = by_mode["orders"] < min_orders
+    by_mode.loc[thin, ["ci_low", "ci_high"]] = np.nan
+    by_mode.loc[thin, "status"] = "Too few orders to judge"
+
+    by_mode = by_mode.sort_values("average_days_to_ship")
+
+    service_orders = orders.assign(
+        service=np.where(orders["ship_mode"] == "Standard Class", "Standard Class", "Expedited (all other modes)")
+    )
+
+    service = service_orders.groupby("service").agg(
+        orders=("profit", "size"),
+        total_sales=("sales", "sum"),
+        total_profit=("profit", "sum")
+    )
+    service["profit_margin_pct"] = service["total_profit"] / service["total_sales"] * 100
+
+    service_intervals = bootstrap_margin_ci(service_orders, "service", n_boot=n_boot, seed=seed)
+    service["ci_low"] = service_intervals["ci_low"]
+    service["ci_high"] = service_intervals["ci_high"]
+
+    service.loc[service["orders"] < min_orders, ["ci_low", "ci_high"]] = np.nan
+
+    days_by_mode = pd.crosstab(orders["ship_mode"], orders["days_to_ship"]).loc[by_mode.index]
+
+    mode_days = (
+        kruskal_effect(orders, "ship_mode", value="days_to_ship")
+        if orders["ship_mode"].nunique() > 1 else None
+    )
+
+    rows = [
+        {"scope": "All orders", **correlation_with_ci(orders["days_to_ship"], orders["profit"])}
+    ]
+
+    for mode in by_mode.index:
+        part = orders[orders["ship_mode"] == mode]
+        rows.append({"scope": f"Within {mode}", **correlation_with_ci(part["days_to_ship"], part["profit"])})
+
+    speed_profit = pd.DataFrame(rows).set_index("scope")
+
+    regional_days = bootstrap_mean_ci(orders, "region", "days_to_ship", n_boot=n_boot, seed=seed)
+
+    regional_effect = (
+        kruskal_effect(orders, "region", value="days_to_ship")
+        if orders["region"].nunique() > 1 else None
+    )
+
+    return {
+        "orders": orders,
+        "company_margin": company_margin,
+        "by_mode": by_mode,
+        "service": service,
+        "days_by_mode": days_by_mode,
+        "mode_days": mode_days,
+        "speed_profit": speed_profit,
+        "regional_days": regional_days,
+        "regional_effect": regional_effect
+    }
+
+
+def describe_shipping(overview):
+    """Plain-English sentences summarising a ``shipping_overview``."""
+    by_mode = overview["by_mode"]
+    sentences = []
+
+    days = by_mode["average_days_to_ship"]
+
+    if len(by_mode) > 1:
+        fastest, slowest = days.idxmin(), days.idxmax()
+        sentences.append(
+            f"{fastest} is the fastest mode ({days[fastest]:.1f} days on average to ship) and "
+            f"{slowest} the slowest ({days[slowest]:.1f}). "
+            f"{by_mode['share_of_orders_pct'].idxmax()} carries the most orders "
+            f"({by_mode['share_of_orders_pct'].max():.1f}%)."
+        )
+
+    sentences += describe_groups(
+        by_mode, overview["company_margin"], noun="ship mode", unit="orders"
+    )
+
+    service = overview["service"]
+
+    if {"Standard Class", "Expedited (all other modes)"} <= set(service.index):
+        standard = service.loc["Standard Class"]
+        expedited = service.loc["Expedited (all other modes)"]
+
+        intervals_known = not np.isnan([standard["ci_low"], standard["ci_high"], expedited["ci_low"], expedited["ci_high"]]).any()
+
+        if intervals_known:
+            overlap = not (
+                expedited["ci_high"] < standard["ci_low"] or expedited["ci_low"] > standard["ci_high"]
+            )
+            ending = "the intervals overlap, so there is no clear margin difference." if overlap else "the intervals do not overlap."
+        else:
+            ending = "one side has too few orders for an interval."
+
+        sentences.append(
+            f"Expedited modes earn a margin of {expedited['profit_margin_pct']:.1f}% against "
+            f"{standard['profit_margin_pct']:.1f}% for Standard Class; {ending}"
+        )
+
+    speed = overview["speed_profit"]
+    overall = speed.loc["All orders"]
+
+    if not np.isnan(overall["coefficient"]):
+        within = speed.drop(index="All orders").dropna(subset=["coefficient"])
+
+        text = (
+            f"Days to ship has a {overall['effect_size']} relationship with profit across orders "
+            f"(Spearman {overall['coefficient']:.2f}, 95% interval {overall['ci_low']:.2f} to {overall['ci_high']:.2f})."
+        )
+
+        if len(within):
+            strongest = within["coefficient"].abs().idxmax()
+            text += (
+                f" Within modes, the strongest relationship is {within.loc[strongest, 'coefficient']:.2f} "
+                f"({strongest.replace('Within ', '')})."
+            )
+
+        sentences.append(text)
+
+    if overview["mode_days"] is not None:
+        sentences.append(
+            f"Ship mode largely determines days to ship ({overview['mode_days']['effect_size']} effect), "
+            "so the overall speed result mixes speed and mode; the within-mode figures separate them."
+        )
+
+    return sentences
+
+
+SHIPPING_TABLE_COLUMNS = {
+    "orders": "Orders",
+    "share_of_orders_pct": "Share of orders (%)",
+    "average_days_to_ship": "Average days to ship",
+    "total_sales": "Sales",
+    "total_profit": "Profit",
+    "profit_margin_pct": "Margin (%)",
+    "ci_low": "Margin, 95% low (%)",
+    "ci_high": "Margin, 95% high (%)",
+    "status": "Status",
+    "loss_making_orders_pct": "Loss-making orders (%)",
+    "median_profit_per_order": "Median profit per order",
+    "average_discount": "Average discount"
+}
+
+
+def format_shipping_table(table, index_label="Ship mode"):
+    """A shipping table with friendly names and rounded numbers."""
+    columns = [c for c in SHIPPING_TABLE_COLUMNS if c in table.columns]
+
+    shown = table[columns].copy()
+
+    if "average_discount" in shown.columns:
+        shown["average_discount"] = shown["average_discount"] * 100
+        shown = shown.rename(columns={"average_discount": "average_discount_pct"})
+        shown = shown.rename(columns=SHIPPING_TABLE_COLUMNS | {"average_discount_pct": "Average discount (%)"})
+    else:
+        shown = shown.rename(columns=SHIPPING_TABLE_COLUMNS)
+
+    shown = shown.round(1)
+    shown.index.name = index_label
 
     return shown
