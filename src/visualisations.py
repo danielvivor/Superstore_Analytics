@@ -5,6 +5,7 @@ Reusable visualisation functions for the
 Superstore Analytics project.
 """
 
+import calendar
 import warnings
 
 import matplotlib.pyplot as plt
@@ -807,6 +808,123 @@ def plot_count_heatmap(
     ax.set_title(title)
     ax.set_xlabel((table.columns.name or "").replace("_", " ").title())
     ax.set_ylabel((table.index.name or "").replace("_", " ").title())
+
+    fig.tight_layout()
+
+    return fig
+
+
+# ==========================================================
+# TREND VIEWS
+# ==========================================================
+
+def plot_monthly_series(monthly, title="Monthly Trends"):
+    """
+    Four panels (orders, sales, profit, margin) over the months, each with
+    a 12-month rolling average drawn over the noisier monthly line.
+
+    ``monthly`` is indexed by month and needs orders, sales, profit and
+    profit_margin_pct (see analysis.monthly_summary).
+    """
+    fig, axes = plt.subplots(2, 2, figsize=(14, 7), sharex=True)
+
+    panels = [
+        ("orders", "Orders"),
+        ("sales", "Sales"),
+        ("profit", "Profit"),
+        ("profit_margin_pct", "Profit margin (%)")
+    ]
+
+    for ax, (column, label) in zip(axes.ravel(), panels):
+        ax.plot(monthly.index, monthly[column], marker="o", markersize=3, alpha=0.6, label="monthly")
+
+        rolling = monthly[column].rolling(12).mean()
+
+        if rolling.notna().any():
+            ax.plot(monthly.index, rolling, color="red", linewidth=2, label="12-month average")
+
+        if column in ("profit", "profit_margin_pct"):
+            ax.axhline(0, color="black", linewidth=1)
+
+        ax.set_title(label)
+
+    axes[0, 0].legend()
+
+    for ax in axes[1]:
+        ax.set_xlabel("Order month")
+
+    fig.suptitle(title)
+    fig.tight_layout()
+
+    return fig
+
+
+def plot_seasonal_index(index_table, title="Seasonal Index", ax=None):
+    """
+    Seasonal index by calendar month (100 = an average month of the year),
+    with the range across years as a band.
+
+    ``index_table`` is indexed by month number 1 to 12 and needs index, min
+    and max (see analysis.seasonal_index).
+    """
+    fig, ax = _resolve_axes(ax, figsize=(8, 4.8))
+
+    labels = [calendar.month_abbr[int(month)] for month in index_table.index]
+
+    ax.fill_between(labels, index_table["min"], index_table["max"], alpha=0.2, label="range across years")
+    ax.plot(labels, index_table["index"], marker="o", color="steelblue", label="average")
+    ax.axhline(100, color="red", linestyle="--", linewidth=1)
+
+    ax.set_title(title)
+    ax.set_xlabel("Calendar month")
+    ax.set_ylabel("Index (100 = average month)")
+    ax.legend()
+
+    fig.tight_layout()
+
+    return fig
+
+
+def plot_trend_decomposition(frame, title="Trend and Seasonality", ylabel="Value", ax=None):
+    """
+    Observed series, seasonally adjusted series and trend on one chart.
+
+    ``frame`` comes from analysis.decompose_monthly.
+    """
+    fig, ax = _resolve_axes(ax, figsize=(10, 4.8))
+
+    ax.plot(frame.index, frame["observed"], color="grey", alpha=0.5, label="observed")
+    ax.plot(frame.index, frame["seasonally_adjusted"], color="steelblue", label="seasonally adjusted")
+    ax.plot(frame.index, frame["trend"], color="red", linewidth=2, label="trend")
+
+    ax.set_title(title)
+    ax.set_xlabel("Order month")
+    ax.set_ylabel(ylabel)
+    ax.legend()
+
+    fig.tight_layout()
+
+    return fig
+
+
+def plot_profit_change_effects(table, title="Change in Profit", ax=None):
+    """
+    Each group's change in profit split into a sales effect and a margin
+    effect. ``table`` comes from analysis.profit_change_decomposition; a
+    TOTAL row, if present, is left out of the chart.
+    """
+    body = table.drop(index="TOTAL", errors="ignore")
+
+    fig, ax = _resolve_axes(ax, figsize=(8, max(3.5, 0.5 * len(body) + 1.5)))
+
+    body[["sales_effect", "margin_effect"]].rename(
+        columns={"sales_effect": "Sales effect", "margin_effect": "Margin effect"}
+    ).plot.barh(ax=ax, color=["steelblue", "darkorange"])
+
+    ax.axvline(0, color="black", linewidth=1)
+    ax.set_title(title)
+    ax.set_xlabel("Change in profit")
+    ax.set_ylabel("")
 
     fig.tight_layout()
 
