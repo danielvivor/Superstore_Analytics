@@ -22,18 +22,26 @@ from analysis import (
     consistently_loss_making,
     correlation_with_ci,
     customer_rfm,
+    decompose_monthly,
     discount_profit_by_group,
     discount_threshold,
     kruskal_effect,
     loss_concentration,
+    monthly_summary,
     name_clusters,
     ols_robust,
     order_table,
     product_summary,
     profit_by_discount_level,
+    profit_change_decomposition,
     profit_margin,
+    seasonal_consistency,
+    seasonal_index,
+    seasonality_test,
     signed_log,
-    summarise_by
+    summarise_by,
+    trend_growth,
+    year_over_year
 )
 
 
@@ -1239,5 +1247,318 @@ def format_shipping_table(table, index_label="Ship mode"):
 
     shown = shown.round(1)
     shown.index.name = index_label
+
+    return shown
+
+
+# ----------------------------------------------------------------------
+# Trends and seasonality
+# ----------------------------------------------------------------------
+
+def trend_overview(
+    df,
+    data_first_order,
+    data_last_order,
+    n_perm=2000,
+    n_boot=1000,
+    seed=42
+):
+    """
+    Monthly trends, seasonality, underlying growth and drivers for ``df``.
+
+    Months covered only partly by the FULL dataset (judged from its first
+    and last order dates, ``data_first_order`` and ``data_last_order``) are
+    left out, so a filter cannot make a normal month look partial. The span
+    is also cut to the calendar years present in ``df``.
+
+    Parts that cannot be computed reliably are returned as None, with the
+    reason in ``notes``:
+      - seasonality needs at least two complete calendar years and no month
+        without orders;
+      - growth and the decomposition need at least 24 months, no month
+        without orders, and positive sales every month;
+      - drivers need at least two complete calendar years.
+
+    Returns a dict: monthly, yearly, yoy, empty_months, complete_years,
+    notes, seasonality, growth, decomposition, drivers.
+    """
+    empty = {
+        "monthly": pd.DataFrame(), "yearly": pd.DataFrame(), "yoy": pd.DataFrame(),
+        "empty_months": 0, "complete_years": [],
+        "notes": ["No orders fall in the complete months of the selection."],
+        "seasonality": None, "growth": None, "decomposition": None, "drivers": None
+    }
+
+    if len(df) == 0:
+        return empty
+
+    first = pd.Timestamp(data_first_order)
+    last = pd.Timestamp(data_last_order)
+
+    start = first.to_period("M").to_timestamp()
+    end = last.to_period("M").to_timestamp()
+
+    if first.day > 7:
+        start = start + pd.offsets.MonthBegin(1)
+
+    if last.day < last.days_in_month - 7:
+        end = end - pd.offsets.MonthBegin(1)
+
+    years = df["order_date"].dt.year
+    start = max(start, pd.Timestamp(year=int(years.min()), month=1, day=1))
+    end = min(end, pd.Timestamp(year=int(years.max()), month=12, day=1))
+
+    month_start = df["order_date"].dt.to_period("M").dt.to_timestamp()
+    in_range = df[(month_start >= start) & (month_start <= end)]
+
+    if len(in_range) == 0:
+        return empty
+
+    notes = []
+
+    full_range = pd.date_range(start, end, freq="MS")
+
+    monthly = monthly_summary(in_range).reindex(full_range)
+
+    for column in ["orders", "order_lines", "customers", "sales", "profit"]:
+        monthly[column] = monthly[column].fillna(0)
+
+    positive_sales = monthly["sales"].where(monthly["sales"] > 0)
+    monthly["profit_margin_pct"] = monthly["profit"] / positive_sales * 100
+    monthly.index.name = "month"
+
+    empty_months = int((monthly["orders"] == 0).sum())
+
+    per_year = monthly.groupby(monthly.index.year).size()
+    complete_years = [int(year) for year in per_year.index[per_year == 12]]
+
+    yearly = (
+        monthly[monthly.index.year.isin(complete_years)]
+        .groupby(lambda month: month.year)
+        .agg(orders=("orders", "sum"), sales=("sales", "sum"), profit=("profit", "sum"))
+    )
+
+    if len(yearly):
+        yearly["profit_margin_pct"] = yearly["profit"] / yearly["sales"] * 100
+
+        for column in ["orders", "sales", "profit"]:
+            yearly[f"{column}_change_pct"] = yearly[column].pct_change() * 100
+
+        yearly["margin_change_pp"] = yearly["profit_margin_pct"].diff()
+
+    yoy = year_over_year(monthly, columns=("orders", "sales", "profit", "profit_margin_pct"))
+
+    if empty_months:
+        notes.append(
+            f"{empty_months} month(s) in this selection have no orders, so seasonality and growth "
+            "are not estimated. Widen the filters or choose consecutive years."
+        )
+
+    seasonality = None
+
+    if not empty_months and len(complete_years) >= 2:
+        data = monthly[monthly.index.year.isin(complete_years)]
+
+        seasonality = {
+            "index_orders": seasonal_index(data, "orders"),
+            "index_sales": seasonal_index(data, "sales"),
+            "tests": pd.DataFrame(
+                {
+                    "orders": seasonality_test(data, "orders", n_perm=n_perm, seed=seed),
+                    "sales": seasonality_test(data, "sales", n_perm=n_perm, seed=seed)
+                }
+            ).T,
+            "consistency": pd.DataFrame(
+                {
+                    "orders": seasonal_consistency(data, "orders")["spearman_with_other_years"],
+                    "sales": seasonal_consistency(data, "sales")["spearman_with_other_years"]
+                }
+            )
+        }
+    elif not empty_months:
+        notes.append("Seasonality needs at least two complete calendar years in the selection.")
+
+    growth = None
+    decomposition = None
+
+    enough = len(monthly) >= 24 and not empty_months and (monthly["sales"] > 0).all()
+
+    if enough:
+        rows = []
+
+        for label, column, log, unit in [
+            ("Orders", "orders", True, "% per year (compound)"),
+            ("Sales", "sales", True, "% per year (compound)"),
+            ("Profit", "profit", False, "currency per year"),
+            ("Profit margin", "profit_margin_pct", False, "percentage points per year")
+        ]:
+            result = trend_growth(monthly, column, log=log, n_boot=n_boot, seed=seed)
+
+            key = "annual_growth_pct" if log else "annual_change"
+            low, high = result[f"{key}_ci_low"], result[f"{key}_ci_high"]
+
+            rows.append(
+                {
+                    "measure": label,
+                    "unit": unit,
+                    "estimate": result[key],
+                    "ci_low": low,
+                    "ci_high": high,
+                    "trend": "none detected" if low <= 0 <= high else "rising" if low > 0 else "falling"
+                }
+            )
+
+        growth = pd.DataFrame(rows).set_index("measure")
+
+        decomposition = {
+            "orders": decompose_monthly(monthly, "orders"),
+            "sales": decompose_monthly(monthly, "sales"),
+            "profit": decompose_monthly(monthly, "profit", model="additive")
+        }
+    elif not empty_months:
+        notes.append("Growth needs at least 24 months with positive sales in every month.")
+
+    drivers = None
+
+    if len(complete_years) >= 2:
+        year_a, year_b = complete_years[0], complete_years[-1]
+
+        drivers = {
+            "year_a": year_a,
+            "year_b": year_b,
+            "tables": {
+                label: profit_change_decomposition(in_range, column, year_a, year_b)
+                for label, column in [("Category", "category"), ("Region", "region"), ("Customer segment", "segment")]
+            }
+        }
+
+    return {
+        "monthly": monthly,
+        "yearly": yearly,
+        "yoy": yoy,
+        "empty_months": empty_months,
+        "complete_years": complete_years,
+        "notes": notes,
+        "seasonality": seasonality,
+        "growth": growth,
+        "decomposition": decomposition,
+        "drivers": drivers
+    }
+
+
+def describe_trends(overview):
+    """Plain-English sentences summarising a ``trend_overview``."""
+    sentences = []
+
+    monthly = overview["monthly"]
+
+    if len(monthly) == 0:
+        return list(overview["notes"])
+
+    sentences.append(
+        f"{len(monthly)} complete months from {monthly.index.min():%b %Y} to {monthly.index.max():%b %Y}."
+    )
+
+    yearly = overview["yearly"]
+
+    if len(yearly) >= 2:
+        first, last = yearly.index[0], yearly.index[-1]
+        sentences.append(
+            f"Calendar years {first} to {last}: sales went from {yearly['sales'].iloc[0]:,.0f} to "
+            f"{yearly['sales'].iloc[-1]:,.0f}, profit from {yearly['profit'].iloc[0]:,.0f} to "
+            f"{yearly['profit'].iloc[-1]:,.0f}, and margin from {yearly['profit_margin_pct'].iloc[0]:.1f}% to "
+            f"{yearly['profit_margin_pct'].iloc[-1]:.1f}%."
+        )
+
+    seasonality = overview["seasonality"]
+
+    if seasonality is not None:
+        for label, index_key in [("Orders", "index_orders"), ("Sales", "index_sales")]:
+            row = seasonality["tests"].loc[label.lower()]
+            consistency = seasonality["consistency"][label.lower()].mean()
+            table = seasonality[index_key]
+            peak, trough = int(table["index"].idxmax()), int(table["index"].idxmin())
+
+            names = {m: pd.Timestamp(2000, m, 1).strftime("%b") for m in (peak, trough)}
+
+            if row["p_value"] < 0.05 and consistency >= 0.5:
+                sentences.append(
+                    f"{label} show a dependable seasonal pattern (permutation p = {row['p_value']:.3f}, "
+                    f"year-to-year consistency {consistency:.2f}): strongest in {names[peak]}, weakest in {names[trough]}."
+                )
+            elif row["p_value"] < 0.05:
+                sentences.append(
+                    f"{label}: a pattern is statistically detectable (p = {row['p_value']:.3f}) but does not "
+                    f"repeat reliably between years (consistency {consistency:.2f}), so it is not treated as dependable."
+                )
+            else:
+                sentences.append(
+                    f"{label}: no seasonal pattern distinguishable from chance (p = {row['p_value']:.3f})."
+                )
+
+    growth = overview["growth"]
+
+    if growth is not None:
+        parts = []
+
+        for name, row in growth.iterrows():
+            verdict = "no trend detected" if row["trend"] == "none detected" else row["trend"]
+            parts.append(
+                f"{name.lower()} {row['estimate']:+.1f} {row['unit']} "
+                f"(95% interval {row['ci_low']:+.1f} to {row['ci_high']:+.1f}; {verdict})"
+            )
+
+        sentences.append("Underlying trend with seasonality held fixed: " + "; ".join(parts) + ".")
+
+    drivers = overview["drivers"]
+
+    if drivers is not None:
+        tables = drivers["tables"]
+        total = tables["Category"].loc["TOTAL", "change"]
+
+        sentences.append(
+            f"Profit changed by {total:,.0f} between {drivers['year_a']} and {drivers['year_b']}. Largest fall by "
+            f"category: {tables['Category'].drop(index='TOTAL')['change'].idxmin()}; by region: "
+            f"{tables['Region'].drop(index='TOTAL')['change'].idxmin()}."
+        )
+
+    sentences += overview["notes"]
+
+    return sentences
+
+
+def format_growth_table(growth):
+    """The underlying-growth table with friendly names and rounded numbers."""
+    shown = growth.rename(
+        columns={
+            "unit": "Unit",
+            "estimate": "Estimate",
+            "ci_low": "95% low",
+            "ci_high": "95% high",
+            "trend": "Trend"
+        }
+    ).round(2)
+
+    shown.index.name = "Measure"
+
+    return shown
+
+
+def format_yearly_table(yearly):
+    """Yearly totals with friendly names and rounded numbers."""
+    shown = yearly.rename(
+        columns={
+            "orders": "Orders",
+            "sales": "Sales",
+            "profit": "Profit",
+            "profit_margin_pct": "Margin (%)",
+            "orders_change_pct": "Orders change (%)",
+            "sales_change_pct": "Sales change (%)",
+            "profit_change_pct": "Profit change (%)",
+            "margin_change_pp": "Margin change (pp)"
+        }
+    ).round(1)
+
+    shown.index.name = "Year"
 
     return shown
