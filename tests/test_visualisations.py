@@ -165,6 +165,52 @@ def mode_by_days():
     )
 
 
+def monthly_table():
+    months = pd.date_range("2019-01-01", periods=30, freq="MS")
+    rng = np.random.default_rng(2)
+
+    return pd.DataFrame(
+        {
+            "orders": rng.integers(40, 80, 30),
+            "sales": rng.uniform(4000, 9000, 30),
+            "profit": rng.normal(600, 300, 30),
+            "profit_margin_pct": rng.normal(9, 3, 30)
+        },
+        index=months
+    )
+
+
+def seasonal_table():
+    months = np.arange(1, 13)
+    centre = 100 + 25 * np.cos(2 * np.pi * (months - 11) / 12)
+
+    return pd.DataFrame(
+        {"index": centre, "min": centre - 10, "max": centre + 10},
+        index=pd.Index(months, name="month")
+    )
+
+
+def decomposition_frame():
+    months = pd.date_range("2019-01-01", periods=30, freq="MS")
+    base = np.linspace(100, 160, 30)
+
+    return pd.DataFrame(
+        {
+            "observed": base * 1.05,
+            "trend": np.r_[np.full(6, np.nan), base[6:24], np.full(6, np.nan)],
+            "seasonally_adjusted": base
+        },
+        index=months
+    )
+
+
+def change_table():
+    return pd.DataFrame(
+        {"sales_effect": [-80.0, 40.0, 120.0], "margin_effect": [-30.0, 10.0, -20.0]},
+        index=pd.Index(["Furniture", "Office Supplies", "Technology"], name="category")
+    ).pipe(lambda table: pd.concat([table, table.sum().to_frame("TOTAL").T]))
+
+
 CASES = {
     "plot_category_profit_margin": lambda: viz.plot_category_profit_margin(category_summary()),
     "plot_subcategory_profit_margin": lambda: viz.plot_subcategory_profit_margin(subcategory_summary()),
@@ -185,6 +231,10 @@ CASES = {
     ),
     "plot_cluster_scatter": lambda: viz.plot_cluster_scatter(cluster_points(), explained_variance=(0.5, 0.3)),
     "plot_cluster_profile": lambda: viz.plot_cluster_profile(cluster_z_means()),
+    "plot_monthly_series": lambda: viz.plot_monthly_series(monthly_table()),
+    "plot_seasonal_index": lambda: viz.plot_seasonal_index(seasonal_table(), title="Sales"),
+    "plot_trend_decomposition": lambda: viz.plot_trend_decomposition(decomposition_frame(), title="Sales", ylabel="Sales"),
+    "plot_profit_change_effects": lambda: viz.plot_profit_change_effects(change_table(), title="By category"),
     "plot_count_heatmap": lambda: viz.plot_count_heatmap(mode_by_days(), title="Orders by ship mode and days to ship"),
     "plot_profit_by_discount_level": lambda: viz.plot_profit_by_discount_level(by_level_table()),
     "plot_low_vs_high_discount_margin": lambda: viz.plot_low_vs_high_discount_margin(low_vs_high_table(), high_from=0.3)
@@ -280,5 +330,35 @@ def test_mean_plot_orders_groups_by_their_mean_and_labels_the_median():
 
     assert labels == ["Consumer", "Corporate", "Home Office"]
     assert "median" in legend
+
+    plt.close(figure)
+
+
+def test_seasonal_plot_labels_months_by_name():
+    figure = viz.plot_seasonal_index(seasonal_table())
+
+    labels = [tick.get_text() for tick in figure.axes[0].get_xticklabels()]
+
+    assert labels[0] == "Jan" and labels[-1] == "Dec" and len(labels) == 12
+
+    plt.close(figure)
+
+
+def test_profit_change_plot_leaves_out_the_total_row():
+    figure = viz.plot_profit_change_effects(change_table())
+
+    labels = [tick.get_text() for tick in figure.axes[0].get_yticklabels()]
+
+    assert "TOTAL" not in labels
+    assert len(labels) == 3
+
+    plt.close(figure)
+
+
+def test_monthly_plot_has_four_panels_and_skips_the_average_for_short_series():
+    figure = viz.plot_monthly_series(monthly_table().iloc[:8])
+
+    assert len(figure.axes) == 4
+    assert all(len(axis.get_lines()) >= 1 for axis in figure.axes)
 
     plt.close(figure)
