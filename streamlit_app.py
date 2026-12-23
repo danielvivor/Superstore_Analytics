@@ -35,6 +35,7 @@ from dashboard_logic import (  # noqa: E402
     describe_segment_discounts,
     describe_shipping,
     describe_structure,
+    describe_trends,
     discount_overview,
     format_cluster_profile,
     format_controlled_effect,
@@ -42,8 +43,10 @@ from dashboard_logic import (  # noqa: E402
     format_discount_levels,
     format_group_table,
     format_product_table,
+    format_growth_table,
     format_segment_table,
     format_shipping_table,
+    format_yearly_table,
     group_overview,
     kpi_changes,
     kpi_summary,
@@ -51,7 +54,8 @@ from dashboard_logic import (  # noqa: E402
     product_lists,
     segment_discount_response,
     segment_overview,
-    shipping_overview
+    shipping_overview,
+    trend_overview
 )
 from data_processing import clean_data, load_data  # noqa: E402
 from visualisations import (  # noqa: E402
@@ -63,8 +67,12 @@ from visualisations import (  # noqa: E402
     plot_margin_heatmap,
     plot_margin_with_ci,
     plot_mean_with_ci,
+    plot_monthly_series,
     plot_profit_by_discount_level,
-    plot_sales_vs_profit_share
+    plot_profit_change_effects,
+    plot_sales_vs_profit_share,
+    plot_seasonal_index,
+    plot_trend_decomposition
 )
 
 DATA_PATH = ROOT / "data" / "superstore.csv"
@@ -158,6 +166,12 @@ def cached_clusters(df, reference_date):
 def cached_shipping_overview(df):
     """Ship mode results at order level, with intervals."""
     return shipping_overview(df)
+
+
+@st.cache_data(show_spinner="Analysing trends and seasonality...")
+def cached_trend_overview(df, first_order, last_order):
+    """Monthly trends, seasonality, growth and drivers for the selection."""
+    return trend_overview(df, first_order, last_order)
 
 
 @st.cache_data(show_spinner="Building product lists...")
@@ -774,6 +788,143 @@ def page_shipping(df, all_data):
         )
 
 
+def page_trends(df, all_data):
+    st.header("Trends and Seasonality")
+    st.caption(
+        "Every figure follows the filters in the sidebar. Trends are by order date. Months that the "
+        "dataset covers only partly are left out, and the span follows the years selected."
+    )
+
+    overview = cached_trend_overview(df, all_data["order_date"].min(), all_data["order_date"].max())
+
+    for sentence in describe_trends(overview):
+        st.write(sentence)
+
+    monthly = overview["monthly"]
+
+    if len(monthly) == 0:
+        return
+
+    st.subheader("Monthly series")
+    show_figure(plot_monthly_series(monthly))
+
+    yearly = overview["yearly"]
+
+    if len(yearly):
+        st.subheader("Calendar years")
+        st.dataframe(format_yearly_table(yearly))
+
+        valid = overview["yoy"].dropna(subset=["sales_yoy_pct"])
+
+        if len(valid):
+            st.caption(
+                f"Against the same month a year earlier, sales grew in {int((valid['sales_yoy_pct'] > 0).sum())} "
+                f"and fell in {int((valid['sales_yoy_pct'] < 0).sum())} of {len(valid)} months."
+            )
+
+    seasonality = overview["seasonality"]
+
+    if seasonality is not None:
+        st.subheader("Seasonality")
+        st.caption(
+            "Each month as a percentage of its own year's average month, averaged over years. A "
+            "permutation test asks whether the pattern is stronger than chance, and consistency asks "
+            "whether each year follows the shape of the other years. With only a few years, treat the "
+            "index for any single month as rough."
+        )
+
+        left, right = st.columns(2)
+
+        with left:
+            show_figure(plot_seasonal_index(seasonality["index_orders"], title="Seasonal index: orders"))
+
+        with right:
+            show_figure(plot_seasonal_index(seasonality["index_sales"], title="Seasonal index: sales"))
+
+        tests = seasonality["tests"][["spread", "p_value", "eta_squared", "n_years"]].copy()
+        tests["consistency"] = [seasonality["consistency"][name].mean() for name in tests.index]
+        tests["n_years"] = tests["n_years"].astype(int)
+
+        st.dataframe(
+            tests.rename(
+                columns={
+                    "spread": "Spread (index points)",
+                    "p_value": "Permutation p-value",
+                    "eta_squared": "Share explained by month",
+                    "n_years": "Years",
+                    "consistency": "Year-to-year consistency"
+                }
+            ).round(3)
+        )
+
+    growth = overview["growth"]
+
+    if growth is not None:
+        st.subheader("Underlying trend, seasonality held fixed")
+        st.caption(
+            "Growth per year from one regression of each series on a time trend plus a separate effect for "
+            "each calendar month. The 95% interval comes from a block bootstrap, which allows for "
+            "month-to-month dependence. A trend is called rising or falling only if the whole interval is "
+            "on one side of zero."
+        )
+
+        st.dataframe(format_growth_table(growth))
+
+        choice = st.selectbox("Show the decomposition for", ["Sales", "Orders", "Profit"])
+        frame = overview["decomposition"][choice.lower()]
+
+        show_figure(
+            plot_trend_decomposition(frame, title=f"{choice}: observed, seasonally adjusted and trend", ylabel=choice)
+        )
+
+    drivers = overview["drivers"]
+
+    if drivers is not None:
+        st.subheader(f"What drove the change in profit, {drivers['year_a']} to {drivers['year_b']}?")
+        st.caption(
+            "Profit is sales times margin, so a group's change splits exactly into a sales effect (more or "
+            "fewer sales at the old margin) and a margin effect (a different margin on the new sales). The "
+            "total change is the same whichever way the business is divided, but the split between the two "
+            "effects depends on how the groups are drawn. This describes where profit moved, not why."
+        )
+
+        tables = drivers["tables"]
+
+        left, right = st.columns(2)
+
+        with left:
+            show_figure(plot_profit_change_effects(tables["Category"], title="By category"))
+
+        with right:
+            show_figure(plot_profit_change_effects(tables["Region"], title="By region"))
+
+        for label, table in tables.items():
+            st.markdown(f"**{label}**")
+            st.dataframe(
+                table[["profit_a", "profit_b", "change", "sales_effect", "margin_effect"]]
+                .rename(
+                    columns={
+                        "profit_a": f"Profit {drivers['year_a']}",
+                        "profit_b": f"Profit {drivers['year_b']}",
+                        "change": "Change",
+                        "sales_effect": "Sales effect",
+                        "margin_effect": "Margin effect"
+                    }
+                ).round(0)
+            )
+
+    with st.expander("Limitations and how to read this page"):
+        st.markdown(
+            """
+- **A few years is not much.** Four years gives four observations of each calendar month, so seasonal indices are rough and growth intervals wide. A real pattern can go undetected and a chance pattern can look real, which is why a pattern must be both significant and repeated across years to be called dependable.
+- Growth assumes a constant percentage per year. A one-off step change would be averaged into the trend.
+- The trend estimate is not available if any month in the selection has no orders or the selection spans fewer than 24 months. The page says so instead of showing a misleading figure.
+- Nothing here can say whether a movement came from the economy, competitors, promotions or prices.
+- Details and tests: Notebook 12.
+            """
+        )
+
+
 def page_about(df, all_data):
     st.header("About the data")
 
@@ -802,6 +953,7 @@ PAGES = {
     "Discounts": page_discounts,
     "Customers": page_customers,
     "Shipping": page_shipping,
+    "Trends": page_trends,
     "About the data": page_about
 }
 
