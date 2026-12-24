@@ -25,12 +25,15 @@ from analysis import (
     decompose_monthly,
     discount_profit_by_group,
     discount_threshold,
+    dunn_posthoc,
+    holm_adjust,
     kruskal_effect,
     loss_concentration,
     monthly_summary,
     name_clusters,
     ols_robust,
     order_table,
+    partial_spearman,
     product_summary,
     profit_by_discount_level,
     profit_change_decomposition,
@@ -1560,5 +1563,254 @@ def format_yearly_table(yearly):
     ).round(1)
 
     shown.index.name = "Year"
+
+    return shown
+
+
+# ----------------------------------------------------------------------
+# Statistics
+# ----------------------------------------------------------------------
+
+ALPHA = 0.05
+
+STAT_GROUPINGS = {
+    "Region": "region",
+    "Customer segment": "segment",
+    "Ship mode": "ship_mode",
+    "Category": "category"
+}
+
+
+def _meaningful(effect_size):
+    """'Yes' for a medium or large effect, otherwise 'Small or negligible'."""
+    label = str(effect_size).split(" ")[0]
+
+    return "Yes" if label in ("medium", "large") else "Small or negligible"
+
+
+def statistics_overview(df, alpha=ALPHA):
+    """
+    The Notebook 07 hypothesis tests, run on the selection ``df``.
+
+    Tests (each skipped, with a note, if the selection cannot support it):
+      Discount vs profit            Spearman correlation across order lines
+      Region / Customer segment /   Kruskal-Wallis on profit per line, with
+      Ship mode / Category          epsilon-squared and Dunn's post-hoc
+      Shipping time vs profit       Spearman across orders
+      Discount after controls       OLS on line margin with sub-category,
+                                    region, segment and ship-mode controls,
+                                    standard errors clustered by customer
+
+    Returns a dict:
+      summary     one row per test: test, statistic, p_value, effect_size,
+                  p_adjusted_holm (Holm correction across the rows),
+                  decision at ``alpha`` and practically_meaningful
+      dunn        post-hoc tables by grouping label
+      robustness  the grouping tests repeated on the natural unit (orders
+                  for region and ship mode, customers for segment), with
+                  whether the conclusion matches the line-level one
+      controlled  discount effect by model (controlled_discount_effect),
+                  or None
+      partial     partial Spearman of discount with profit after controls,
+                  or None
+      notes       tests that were skipped and why
+    """
+    rows = []
+    notes = []
+
+    def add(question, test, statistic, p_value, effect_size):
+        if p_value is not None and not np.isnan(p_value):
+            rows.append(
+                {
+                    "question": question, "test": test, "statistic": statistic,
+                    "p_value": float(p_value), "effect_size": effect_size
+                }
+            )
+
+    discount = correlation_with_ci(df["discount"], df["profit"], method="spearman")
+
+    if np.isnan(discount["coefficient"]):
+        notes.append("Discount vs profit: not enough variation in discount in this selection.")
+    else:
+        add("Discount vs profit", "Spearman", f"rho = {discount['coefficient']:.3f}",
+            discount["p_value"], discount["effect_size"])
+
+    dunn = {}
+    line_results = {}
+
+    for label, column in STAT_GROUPINGS.items():
+        if df[column].nunique() < 2:
+            notes.append(f"{label}: only one group in this selection, so there is nothing to compare.")
+            continue
+
+        result = kruskal_effect(df, column, value="profit")
+        line_results[label] = result
+
+        add(f"{label}: profit differs", "Kruskal-Wallis", f"H = {result['statistic']:.1f}",
+            result["p_value"], result["effect_size"])
+
+        dunn[label] = dunn_posthoc(df, column, value="profit", adjust="holm")
+
+    orders = order_table(df)
+
+    customers = df.groupby("customer_id").agg(segment=("segment", "first"), profit=("profit", "sum"))
+
+    robustness_rows = []
+
+    for label, table, column in [
+        ("Region", orders, "region"),
+        ("Ship mode", orders, "ship_mode"),
+        ("Customer segment", customers, "segment")
+    ]:
+        if label not in line_results or table[column].nunique() < 2:
+            continue
+
+        unit = kruskal_effect(table, column, value="profit")
+        line = line_results[label]
+
+        robustness_rows.append(
+            {
+                "test": f"{label} ({'customers' if table is customers else 'orders'})",
+                "statistic": unit["statistic"],
+                "p_value": unit["p_value"],
+                "epsilon_squared": unit["epsilon_squared"],
+                "effect_size": unit["effect_size"],
+                "same_conclusion_as_line_level": (unit["p_value"] < alpha) == (line["p_value"] < alpha)
+            }
+        )
+
+    robustness = pd.DataFrame(robustness_rows).set_index("test") if robustness_rows else pd.DataFrame()
+
+    ship = correlation_with_ci(orders["days_to_ship"], orders["profit"], method="spearman")
+
+    if np.isnan(ship["coefficient"]):
+        notes.append("Shipping time vs profit: not enough variation in days to ship in this selection.")
+    else:
+        add("Shipping time vs profit (orders)", "Spearman", f"rho = {ship['coefficient']:.3f}",
+            ship["p_value"], ship["effect_size"])
+
+    controlled = controlled_discount_effect(df)
+    partial = None
+
+    if controlled is None:
+        notes.append(
+            "Discount after controls: needs variation in discount and at least 10 customers in the selection."
+        )
+    else:
+        controls = [c for c in ["sub_category", "region", "segment", "ship_mode"] if df[c].nunique() > 1]
+
+        partial = partial_spearman(df, "discount", "profit", controls) if controls else None
+
+        final = controlled.iloc[-1]
+
+        add(
+            "Discount after controls (margin)", "OLS, clustered SE",
+            f"{final['margin_change_pp_per_10pp_discount']:.1f} pp per +10 pp discount",
+            final["p_value"],
+            f"{partial['effect_size']} (partial Spearman)" if partial is not None else "n/a"
+        )
+
+    summary = pd.DataFrame(rows).set_index("question") if rows else pd.DataFrame(
+        columns=["test", "statistic", "p_value", "effect_size"]
+    )
+
+    if len(summary):
+        summary["p_adjusted_holm"] = holm_adjust(summary["p_value"])
+        summary["decision"] = np.where(summary["p_adjusted_holm"] < alpha, "Reject H0", "Fail to reject H0")
+        summary["practically_meaningful"] = summary["effect_size"].map(_meaningful)
+
+    return {
+        "summary": summary,
+        "dunn": dunn,
+        "robustness": robustness,
+        "controlled": controlled,
+        "partial": partial,
+        "notes": notes
+    }
+
+
+def describe_statistics(overview):
+    """Plain-English sentences summarising a ``statistics_overview``."""
+    summary = overview["summary"]
+    sentences = []
+
+    if len(summary) == 0:
+        return list(overview["notes"]) or ["No test could be run on this selection."]
+
+    significant = summary[summary["decision"] == "Reject H0"]
+    not_significant = summary[summary["decision"] != "Reject H0"]
+
+    sentences.append(
+        f"{len(significant)} of {len(summary)} tests are significant after Holm correction: "
+        + (", ".join(significant.index) or "none")
+        + "."
+    )
+
+    small = significant[significant["practically_meaningful"] == "Small or negligible"]
+
+    if len(small):
+        sentences.append(
+            "Significant but small or negligible in size, so not worth acting on by themselves: "
+            + ", ".join(small.index)
+            + ". With this many order lines, almost any difference is detectable."
+        )
+
+    if len(not_significant):
+        sentences.append(
+            "Not significant: " + ", ".join(not_significant.index) + ". This means the data cannot detect a "
+            "difference, not that there is none."
+        )
+
+    for label, table in overview["dunn"].items():
+        pairs = table[table["significant"]]
+
+        if len(pairs) and f"{label}: profit differs" in significant.index:
+            sentences.append(
+                f"{label}, pairs that differ (Dunn, Holm-adjusted): "
+                + "; ".join(f"{r.group_1} vs {r.group_2}" for r in pairs.itertuples())
+                + "."
+            )
+
+    robustness = overview["robustness"]
+
+    if len(robustness):
+        different = robustness.index[~robustness["same_conclusion_as_line_level"]].tolist()
+
+        sentences.append(
+            "Repeating the group tests on orders or customers (which removes the repeated-lines problem) "
+            + (
+                "gives the same conclusions."
+                if not different
+                else "changes the conclusion for: " + ", ".join(different) + ", so the line-level result there should be treated with caution."
+            )
+        )
+
+    if overview["controlled"] is not None:
+        sentences.append(describe_controlled_effect(overview["controlled"]))
+
+    sentences += overview["notes"]
+
+    return sentences
+
+
+def format_statistics_summary(summary):
+    """The summary table with friendly names and readable p-values."""
+    shown = summary.rename(
+        columns={
+            "test": "Test",
+            "statistic": "Statistic",
+            "p_value": "p-value",
+            "p_adjusted_holm": "p-value (Holm-adjusted)",
+            "effect_size": "Effect size",
+            "decision": "Decision at 5%",
+            "practically_meaningful": "Practically meaningful"
+        }
+    ).copy()
+
+    for column in ["p-value", "p-value (Holm-adjusted)"]:
+        if column in shown.columns:
+            shown[column] = shown[column].map("{:.2g}".format)
+
+    shown.index.name = "Question"
 
     return shown
