@@ -34,6 +34,7 @@ from dashboard_logic import (  # noqa: E402
     describe_groups,
     describe_segment_discounts,
     describe_shipping,
+    describe_statistics,
     describe_structure,
     describe_trends,
     discount_overview,
@@ -46,6 +47,7 @@ from dashboard_logic import (  # noqa: E402
     format_growth_table,
     format_segment_table,
     format_shipping_table,
+    format_statistics_summary,
     format_yearly_table,
     group_overview,
     kpi_changes,
@@ -55,6 +57,7 @@ from dashboard_logic import (  # noqa: E402
     segment_discount_response,
     segment_overview,
     shipping_overview,
+    statistics_overview,
     trend_overview
 )
 from data_processing import clean_data, load_data  # noqa: E402
@@ -166,6 +169,12 @@ def cached_clusters(df, reference_date):
 def cached_shipping_overview(df):
     """Ship mode results at order level, with intervals."""
     return shipping_overview(df)
+
+
+@st.cache_data(show_spinner="Running the statistical tests...")
+def cached_statistics_overview(df):
+    """The hypothesis tests of Notebook 07 on the selection."""
+    return statistics_overview(df)
 
 
 @st.cache_data(show_spinner="Analysing trends and seasonality...")
@@ -925,6 +934,88 @@ def page_trends(df, all_data):
         )
 
 
+def page_statistics(df, all_data):
+    st.header("Statistical Tests")
+    st.caption(
+        "The hypothesis tests of Notebook 07, run on the current selection. A small p-value says a pattern "
+        "is unlikely to be chance; the effect size says whether it is big enough to matter. Read both."
+    )
+
+    overview = cached_statistics_overview(df)
+
+    for sentence in describe_statistics(overview):
+        st.write(sentence)
+
+    summary = overview["summary"]
+
+    if len(summary) == 0:
+        return
+
+    st.subheader("Summary of tests")
+    st.dataframe(format_statistics_summary(summary))
+
+    if overview["dunn"]:
+        st.subheader("Which groups differ?")
+        st.caption("Pairwise comparisons after Kruskal-Wallis (Dunn's test, Holm-adjusted). A positive z means the first group has higher profit.")
+
+        for label, table in overview["dunn"].items():
+            with st.expander(f"{label}: pairwise comparisons"):
+                st.dataframe(table.round(4))
+
+    robustness = overview["robustness"]
+
+    if len(robustness):
+        st.subheader("The same tests on orders and customers")
+        st.caption(
+            "Region and ship mode belong to the order, and segment to the customer. Repeating the tests there "
+            "removes the repeated-lines problem. If the conclusion changes, the line-level result leaned on it."
+        )
+
+        shown = robustness.rename(
+            columns={
+                "statistic": "H statistic",
+                "p_value": "p-value",
+                "epsilon_squared": "Epsilon-squared",
+                "effect_size": "Effect size",
+                "same_conclusion_as_line_level": "Same conclusion as line level"
+            }
+        ).copy()
+        shown["p-value"] = shown["p-value"].map("{:.2g}".format)
+
+        st.dataframe(shown.round(4))
+
+    controlled = overview["controlled"]
+
+    if controlled is not None:
+        st.subheader("Discount after comparing like with like")
+        st.caption(
+            "Margin per line modelled on discount, alone and then with controls for sub-category, region, "
+            "segment and ship mode, with standard errors clustered by customer."
+        )
+
+        st.dataframe(format_controlled_effect(controlled))
+
+        partial = overview["partial"]
+
+        if partial is not None:
+            st.write(
+                f"Rank-based check (partial Spearman, same controls): {partial['coefficient']:.3f} "
+                f"(95% interval {partial['ci_low']:.3f} to {partial['ci_high']:.3f}; {partial['effect_size']} effect)."
+            )
+
+    with st.expander("Conventions and limits"):
+        st.markdown(
+            """
+- **Significance level 5%**, with p-values adjusted by **Holm's method** across the tests listed, because several tests are run at once. The adjustment covers the summary table only, not the extra pairwise and robustness tables.
+- **Effect sizes**: correlations below 0.1 are negligible, below 0.3 small, below 0.5 medium, otherwise large; for Kruskal-Wallis, epsilon-squared below 0.01 is negligible, below 0.06 small, below 0.14 medium, otherwise large. These are common conventions, not laws.
+- **Not rejecting the null hypothesis is not proof of no effect**: it means this data cannot detect one.
+- **Independence**: lines of the same order or customer are not independent, so line-level p-values are somewhat too small. The order- and customer-level repeats and the clustered model reduce this problem but do not remove it.
+- **Association, not cause**: controlling for sub-category, region, segment and ship mode compares like with like on those variables only; unobserved factors such as product cost can still drive both discounts and margin.
+- A narrow selection leaves fewer tests that can be run; skipped tests are listed above with the reason.
+            """
+        )
+
+
 def page_about(df, all_data):
     st.header("About the data")
 
@@ -954,6 +1045,7 @@ PAGES = {
     "Customers": page_customers,
     "Shipping": page_shipping,
     "Trends": page_trends,
+    "Statistics": page_statistics,
     "About the data": page_about
 }
 
