@@ -929,3 +929,86 @@ def plot_profit_change_effects(table, title="Change in Profit", ax=None):
     fig.tight_layout()
 
     return fig
+
+
+# ==========================================================
+# MODEL VIEWS
+# ==========================================================
+
+def plot_model_comparison(results, metric="rmse", title="Test-Period Error by Model"):
+    """
+    Bar chart of an error metric for each model and feature set.
+
+    ``results`` is a DataFrame with model, feature_set and the metric
+    column. Lower is better for rmse and mae.
+    """
+    fig, ax = plt.subplots(figsize=(9, max(3.5, 0.55 * len(results) + 1.5)))
+
+    labels = [
+        model if set_name == "none" else f"{model} ({set_name[0]})"
+        for model, set_name in zip(results["model"], results["feature_set"])
+    ]
+
+    colours = {
+        "Mean baseline": "grey",
+        "Linear regression": "steelblue",
+        "Random forest": "seagreen",
+        "Gradient boosting": "darkorange"
+    }
+
+    ax.barh(labels, results[metric], color=[colours.get(model, "steelblue") for model in results["model"]])
+    ax.invert_yaxis()
+
+    ax.set_title(title)
+    ax.set_xlabel(metric.upper())
+
+    fig.tight_layout()
+
+    return fig
+
+
+def plot_precision_recall_curves(
+    curves,
+    operating_point=None,
+    targets=None,
+    prevalence=None,
+    rule_point=None,
+    title="Precision-Recall for the Loss Class"
+):
+    """
+    Precision-recall curves for the loss class.
+
+    ``curves`` maps a label to a dict with precision and recall lists.
+    ``operating_point`` is a (recall, precision) pair for the chosen
+    threshold, ``rule_point`` the same for a simple rule, ``targets`` a dict
+    with recall and precision (drawn as dashed lines) and ``prevalence`` the
+    share of losses (the no-skill level).
+    """
+    fig, ax = plt.subplots(figsize=(8, 6))
+
+    for label, curve in curves.items():
+        ax.plot(curve["recall"], curve["precision"], label=label)
+
+    if prevalence is not None:
+        ax.axhline(prevalence, color="grey", linestyle=":", label=f"no skill ({prevalence:.2f})")
+
+    if targets is not None:
+        ax.axhline(targets["precision"], color="red", linestyle="--", linewidth=1)
+        ax.axvline(targets["recall"], color="red", linestyle="--", linewidth=1, label="targets")
+
+    if rule_point is not None:
+        ax.scatter(*rule_point, color="black", zorder=3, label="discount rule")
+
+    if operating_point is not None:
+        ax.scatter(*operating_point, color="red", s=70, zorder=4, label="chosen threshold")
+
+    ax.set_title(title)
+    ax.set_xlabel("Recall (share of losses caught)")
+    ax.set_ylabel("Precision (share of flags that are real losses)")
+    ax.set_xlim(0, 1.02)
+    ax.set_ylim(0, 1.02)
+    ax.legend()
+
+    fig.tight_layout()
+
+    return fig
