@@ -211,6 +211,25 @@ def change_table():
     ).pipe(lambda table: pd.concat([table, table.sum().to_frame("TOTAL").T]))
 
 
+def model_results_table():
+    return pd.DataFrame(
+        {
+            "model": ["Mean baseline", "Linear regression", "Random forest", "Gradient boosting"],
+            "feature_set": ["none", "A: BRD features", "A: BRD features", "A: BRD features"],
+            "rmse": [0.20, 0.12, 0.11, 0.10]
+        }
+    )
+
+
+def pr_curves():
+    recall = np.linspace(0, 1, 30)
+
+    return {
+        "Gradient boosting": {"recall": recall, "precision": 0.95 - 0.5 * recall ** 2},
+        "Logistic regression": {"recall": recall, "precision": 0.90 - 0.5 * recall ** 2}
+    }
+
+
 CASES = {
     "plot_category_profit_margin": lambda: viz.plot_category_profit_margin(category_summary()),
     "plot_subcategory_profit_margin": lambda: viz.plot_subcategory_profit_margin(subcategory_summary()),
@@ -235,6 +254,12 @@ CASES = {
     "plot_seasonal_index": lambda: viz.plot_seasonal_index(seasonal_table(), title="Sales"),
     "plot_trend_decomposition": lambda: viz.plot_trend_decomposition(decomposition_frame(), title="Sales", ylabel="Sales"),
     "plot_profit_change_effects": lambda: viz.plot_profit_change_effects(change_table(), title="By category"),
+    "plot_model_comparison": lambda: viz.plot_model_comparison(model_results_table()),
+    "plot_precision_recall_curves": lambda: viz.plot_precision_recall_curves(
+        pr_curves(), operating_point=(0.7, 0.8), targets={"recall": 0.6, "precision": 0.6},
+        prevalence=0.2, rule_point=(0.5, 0.7)
+    ),
+    "plot_precision_recall_curves (curves only)": lambda: viz.plot_precision_recall_curves(pr_curves()),
     "plot_count_heatmap": lambda: viz.plot_count_heatmap(mode_by_days(), title="Orders by ship mode and days to ship"),
     "plot_profit_by_discount_level": lambda: viz.plot_profit_by_discount_level(by_level_table()),
     "plot_low_vs_high_discount_margin": lambda: viz.plot_low_vs_high_discount_margin(low_vs_high_table(), high_from=0.3)
@@ -360,5 +385,29 @@ def test_monthly_plot_has_four_panels_and_skips_the_average_for_short_series():
 
     assert len(figure.axes) == 4
     assert all(len(axis.get_lines()) >= 1 for axis in figure.axes)
+
+    plt.close(figure)
+
+
+def test_model_comparison_labels_models_with_their_feature_set():
+    figure = viz.plot_model_comparison(model_results_table())
+
+    labels = [tick.get_text() for tick in figure.axes[0].get_yticklabels()]
+
+    assert labels[0] == "Mean baseline"
+    assert labels[-1] == "Gradient boosting (A)"
+
+    plt.close(figure)
+
+
+def test_precision_recall_plot_marks_the_operating_point_and_targets():
+    figure = viz.plot_precision_recall_curves(
+        pr_curves(), operating_point=(0.7, 0.8), targets={"recall": 0.6, "precision": 0.6}, prevalence=0.2
+    )
+
+    legend = [text.get_text() for text in figure.axes[0].get_legend().get_texts()]
+
+    assert "chosen threshold" in legend and "targets" in legend
+    assert any(label.startswith("no skill") for label in legend)
 
     plt.close(figure)
