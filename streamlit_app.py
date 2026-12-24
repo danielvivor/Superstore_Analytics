@@ -61,6 +61,7 @@ from dashboard_logic import (  # noqa: E402
     trend_overview
 )
 from data_processing import clean_data, load_data  # noqa: E402
+from model_reports import describe_model_report, load_model_report  # noqa: E402
 from visualisations import (  # noqa: E402
     plot_cluster_profile,
     plot_count_heatmap,
@@ -70,15 +71,18 @@ from visualisations import (  # noqa: E402
     plot_margin_heatmap,
     plot_margin_with_ci,
     plot_mean_with_ci,
+    plot_model_comparison,
     plot_monthly_series,
     plot_profit_by_discount_level,
     plot_profit_change_effects,
+    plot_precision_recall_curves,
     plot_sales_vs_profit_share,
     plot_seasonal_index,
     plot_trend_decomposition
 )
 
 DATA_PATH = ROOT / "data" / "superstore.csv"
+REPORT_PATH = ROOT / "outputs" / "model_report.json"
 
 st.set_page_config(
     page_title="Superstore Analytics",
@@ -1016,6 +1020,152 @@ def page_statistics(df, all_data):
         )
 
 
+def page_models(df, all_data):
+    st.header("Models")
+    st.caption(
+        "Unlike the other pages, this page does not follow the sidebar filters. The models are trained once "
+        "on the full dataset (earlier years train, the final year tests) and the results are saved to a file. "
+        "Rerun `python scripts/train_models.py` after the data or models change."
+    )
+
+    report = load_model_report(REPORT_PATH)
+
+    if report is None:
+        st.info(
+            "No saved model results were found at outputs/model_report.json. "
+            "Run `python scripts/train_models.py` from the repository root, then reload this page."
+        )
+        return
+
+    meta = report["meta"]
+
+    st.caption(
+        f"Results saved {meta['trained_at'][:16].replace('T', ' ')} UTC. Test period "
+        f"{meta['test_start'][:10]} to {meta['test_end'][:10]}; scikit-learn {meta['scikit_learn']}; seed {meta['seed']}."
+    )
+
+    for sentence in describe_model_report(report):
+        st.write(sentence)
+
+    # ---- profit margin -------------------------------------------------
+    regression = report["regression"]
+
+    st.subheader("Profit margin model")
+    st.caption(
+        f"Predicts {regression['target']} from information known when the order is placed. Lower error is better. "
+        "Feature sets: A is the requirements' list (sales, quantity, discount, category, sub-category, region, "
+        "segment, ship mode); B adds history of the product and customer without any profit information; "
+        "C adds profit-based history."
+    )
+
+    results = pd.DataFrame(regression["results"])
+
+    left, right = st.columns(2)
+
+    with left:
+        show_figure(plot_model_comparison(results, metric="rmse", title="Test-period RMSE (lower is better)"))
+
+    with right:
+        st.dataframe(
+            results.rename(
+                columns={"model": "Model", "feature_set": "Feature set", "rmse": "RMSE", "mae": "MAE", "r2": "R-squared"}
+            ).set_index("Model").round(4)
+        )
+
+    st.markdown("**Is one model really better than another?**")
+    st.caption(
+        "Difference in RMSE with a 95% interval from resampling test orders. A negative difference means the first "
+        "model has the lower error; if the interval excludes zero the gap is unlikely to be chance."
+    )
+
+    comparisons = pd.DataFrame(regression["comparisons"]).set_index("comparison")
+
+    st.dataframe(
+        comparisons[["rmse_a", "rmse_b", "difference", "relative_change_pct", "ci_low", "ci_high"]]
+        .rename(
+            columns={
+                "rmse_a": "RMSE first", "rmse_b": "RMSE second", "difference": "Difference",
+                "relative_change_pct": "Change (%)", "ci_low": "95% low", "ci_high": "95% high"
+            }
+        ).round(4)
+    )
+
+    # ---- loss classifier ------------------------------------------------
+    st.subheader("Loss classifier")
+
+    classification = report["classification"]
+
+    if classification is None:
+        st.info("The loss classifier was not trained: the training period has too few calendar years to validate it.")
+    else:
+        targets = classification["targets"]
+        interval = classification["interval"]
+
+        st.caption(
+            "Flags order lines that will lose money (positive class), with lines of exactly zero profit left out. "
+            f"The decision threshold ({classification['threshold']:.2f}) and the better of the two models were chosen "
+            "on validation years inside the training period, never on the test period."
+        )
+
+        metrics = st.columns(4)
+        metrics[0].metric("Recall", f"{interval['recall']:.2f}", f"target {targets['recall']:.2f}", delta_color="off")
+        metrics[1].metric("Precision", f"{interval['precision']:.2f}", f"target {targets['precision']:.2f}", delta_color="off")
+        metrics[2].metric("Best model", classification["best_model"])
+        metrics[3].metric("Losses in test period", f"{classification['prevalence_test'] * 100:.1f}%")
+
+        rows = pd.DataFrame(classification["results"])
+
+        rule = rows[rows["model"].str.startswith("Rule")].iloc[0]
+
+        curves = {f"{classification['best_model']}": classification["curves"]["best"]}
+
+        if classification["best_model"] != "Logistic regression":
+            curves["Logistic regression"] = classification["curves"]["logistic"]
+
+        left, right = st.columns(2)
+
+        with left:
+            show_figure(
+                plot_precision_recall_curves(
+                    curves,
+                    operating_point=(interval["recall"], interval["precision"]),
+                    targets=targets,
+                    prevalence=classification["prevalence_test"],
+                    rule_point=(rule["recall"], rule["precision"])
+                )
+            )
+
+        with right:
+            st.dataframe(
+                rows.rename(
+                    columns={
+                        "model": "Model", "validation_pr_auc": "Validation PR-AUC", "threshold": "Threshold",
+                        "precision": "Precision", "recall": "Recall", "f1": "F1", "pr_auc": "PR-AUC",
+                        "roc_auc": "ROC-AUC", "flagged_pct": "Lines flagged (%)"
+                    }
+                ).set_index("Model").round(3)
+            )
+
+            st.write(
+                f"95% interval, test period: recall {interval['recall_ci_low']:.2f} to {interval['recall_ci_high']:.2f}; "
+                f"precision {interval['precision_ci_low']:.2f} to {interval['precision_ci_high']:.2f} "
+                "(from resampling test orders)."
+            )
+
+    with st.expander("Limits and how to read this page"):
+        st.markdown(
+            """
+- **Snapshot settings.** The models use fixed, modest settings, not the tuned results of Notebook 11. They are meant to show the shape of the result, with intervals, not the best achievable score.
+- **One test year.** Every test-period figure carries sampling noise, which is why intervals are shown, and none of it says how the models would do in a different year.
+- **Margin, not currency.** The profit model predicts margin per line. Currency profit has a very heavy tail and is much harder to predict; see Notebooks 09 and 11.
+- **Association, not cause.** The models find patterns that predict margin or loss. They do not say what would happen if a discount were changed.
+- **No cost data.** Lines can lose money for reasons the data does not record, which no model on these features can predict.
+- **Targets are working numbers**: recall and precision of 0.60. What is good enough depends on what a missed loss and a false alarm each cost.
+- Details and tests: Notebooks 09, 10 and 11.
+            """
+        )
+
+
 def page_about(df, all_data):
     st.header("About the data")
 
@@ -1046,6 +1196,7 @@ PAGES = {
     "Shipping": page_shipping,
     "Trends": page_trends,
     "Statistics": page_statistics,
+    "Models": page_models,
     "About the data": page_about
 }
 
