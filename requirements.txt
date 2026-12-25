@@ -1,4 +1,12 @@
-numpy==2.5.4
-pandas==3.1.1
-python-dateutil==4.0.0
-tzdata==2026.6
+# Runtime dependencies for the analysis code, the notebooks' libraries and the dashboard.
+# Lower bounds are the oldest versions whose features the code relies on (for example
+# pandas 2.2 for groupby(..., include_groups=False), seaborn 0.13 for hue with legend=False).
+# The code was exercised against pandas 3.0, numpy 2.5, scipy 1.18, matplotlib 3.11,
+# seaborn 0.13 and scikit-learn 1.9.
+pandas>=2.2
+numpy>=1.26
+scipy>=1.11
+matplotlib>=3.8
+seaborn>=0.13
+scikit-learn>=1.4
+streamlit>=1.30
