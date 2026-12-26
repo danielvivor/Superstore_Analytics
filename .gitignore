@@ -1,32 +1,20 @@
-# Virtual Environment
+# Environments and caches
 .venv/
 venv/
-ENV/
-
-# Python (Fixed syntax for standard Python caches)
 __pycache__/
 *.pyc
-*.pyo
-*.pyd
 .pytest_cache/
+.ipynb_checkpoints/
 
-# Streamlit (Crucial for local UI adjustments)
-.streamlit/
-
-# Jupyter
-.ipynb_checkpoints
-
-# VS Code
-.vscode/
-
-# OS
-.DS_Store
-Thumbs.db
-.directory
-*~
-
-# PythonAnywhere & Deployment specifics
-.pythonanywhere/
-
-# OS / Windows Alternate Data Streams
+# Windows download markers (created when files are copied from Windows into WSL)
 *:Zone.Identifier
+
+# Generated tables (the model report is kept)
+outputs/*.csv
+
+# Secrets
+.env
+
+# Data: remove this line only if the dataset's licence allows redistributing it,
+# and the hosted dashboard needs the file in the repo
+data/superstore.csv
