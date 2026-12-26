@@ -24,7 +24,7 @@ ROW_IDENTIFIER_COLUMNS = ["row_id"]
 # Loading
 # ----------------------------------------------------------------------
 
-def load_data(filepath, encoding="latin1"):
+def load_data(filepath, encoding="cp1252"):
     """
     Load the raw dataset (CSV file).
 
