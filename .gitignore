@@ -15,6 +15,7 @@ outputs/*.csv
 # Secrets
 .env
 
-# Data: remove this line only if the dataset's licence allows redistributing it,
-# and the hosted dashboard needs the file in the repo
-data/superstore.csv
+# Note: data/superstore.csv is deliberately NOT ignored, because the hosted dashboard
+# reads it from the repository. If you decide not to publish the file, add
+# "data/superstore.csv" here and see docs/deployment.md.
+
