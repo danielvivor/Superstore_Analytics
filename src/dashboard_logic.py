@@ -14,6 +14,7 @@ import pandas as pd
 
 from analysis import (
     analyze_discount_bands,
+    largest_fall,
     bootstrap_margin_ci,
     bootstrap_mean_ci,
     classify_margin_status,
@@ -1521,8 +1522,7 @@ def describe_trends(overview):
 
         sentences.append(
             f"Profit changed by {total:,.0f} between {drivers['year_a']} and {drivers['year_b']}. Largest fall by "
-            f"category: {tables['Category'].drop(index='TOTAL')['change'].idxmin()}; by region: "
-            f"{tables['Region'].drop(index='TOTAL')['change'].idxmin()}."
+            f"category: {largest_fall(tables['Category'])}; by region: {largest_fall(tables['Region'])}."
         )
 
     sentences += overview["notes"]

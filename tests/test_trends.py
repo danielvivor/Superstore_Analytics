@@ -241,3 +241,19 @@ def test_trend_growth_needs_enough_months_and_positive_values():
         assert False, "expected a ValueError for a non-positive series"
     except ValueError:
         pass
+
+
+def test_largest_fall_says_none_when_every_group_rose():
+    import pandas as pd
+    from analysis import largest_fall
+
+    rising = pd.DataFrame({"change": [5.0, 9.0, 14.0]}, index=["A", "B", "TOTAL"])
+    assert "none" in largest_fall(rising)
+
+
+def test_largest_fall_names_the_group_that_fell():
+    import pandas as pd
+    from analysis import largest_fall
+
+    mixed = pd.DataFrame({"change": [-3.0, 9.0, 6.0]}, index=["A", "B", "TOTAL"])
+    assert largest_fall(mixed).startswith("A (-3")

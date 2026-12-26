@@ -2200,3 +2200,19 @@ def name_clusters(
             for cluster, name in names.items()
         }
     )
+
+
+def largest_fall(table):
+    """
+    Name the group whose profit fell the most, or say that none fell.
+
+    ``table`` is a profit-change decomposition with a TOTAL row. Calling the
+    smallest rise a "fall" would be wrong when every group gained.
+    """
+    body = table.drop(index="TOTAL")["change"]
+    worst = body.idxmin()
+
+    if body[worst] >= 0:
+        return "none (every group rose)"
+
+    return f"{worst} ({body[worst]:+,.0f})"
