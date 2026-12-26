@@ -45,7 +45,7 @@ Identify where Superstore makes and loses money, why, and what to do about it. D
 
 | ID | Requirement |
 |---|---|
-| R-DATA-01 | Load the CSV (latin1) and standardise column names. |
+| R-DATA-01 | Load the CSV (Windows-1252 encoding) and standardise column names. |
 | R-DATA-02 | Parse dates; derive `days_to_ship` and `is_loss_making`. |
 | R-DATA-03 | Detect duplicates **ignoring `row_id`**; report the count; allow keeping them. |
 | R-DATA-04 | Validate missing values, negative shipping times and summary statistics. |
