@@ -1,357 +1,88 @@
 # User Stories
 
----
-#### Every user story answers:
-- Business Question
-- Descriptive Analysis
-- Statistical Validation
-- Executive Recommendation
-
-# User Story 1: Discount Strategy Analysis
-
-## Business Problem
-
-Management suspects that aggressive discounting increases sales but may be reducing overall profitability.
-
-## User Story
-
-As a Sales Director, I want to understand how discount levels impact profitability so that I can identify discount practices that reduce company earnings.
-
-## Acceptance Criteria
-
-### Business Analysis
-- [ ] Discount percentages are grouped into meaningful bands.
-- [ ] Average sales are calculated for each discount band.
-- [ ] Average profit is calculated for each discount band.
-- [ ] Loss-making products are identified.
-- [ ] Dashboard highlights profitability deterioration thresholds.
-
-### Statistical Validation
-- [ ] Correlation between discount and profit is calculated.
-- [ ] Statistical significance of the relationship is tested.
-- [ ] Confidence intervals for average profit are reported.
-- [ ] Results include p-values and business interpretation.
-
-## Tasks
-
-### Data Analysis
-- [ ] Calculate profit by discount band.
-- [ ] Calculate sales by discount band.
-- [ ] Calculate average discount per product.
-- [ ] Identify loss-making products.
-
-### Statistical Analysis
-- [ ] Perform Pearson correlation between Discount and Profit.
-- [ ] Perform Spearman correlation as a robustness check.
-- [ ] Divide observations into discount groups.
-- [ ] Conduct two-sample t-test.
-- [ ] Calculate 95% confidence intervals for average profit.
-
-### Visualisation
-- [ ] Discount vs Profit scatter plot.
-- [ ] Profit by Discount Band chart.
-- [ ] Correlation heatmap.
-- [ ] Loss-making products chart.
-
-### Dashboard
-- [ ] Discount Analysis section.
-- [ ] Average Discount KPI.
-- [ ] Total Profit KPI.
-- [ ] Loss-Making Orders KPI.
-- [ ] Statistical Significance KPI.
-
-### Executive Insight
-- [ ] Recommend optimal discount policy.
-- [ ] Identify discount levels associated with lower profitability.
-
----
-
-# User Story 2: Regional Performance Analysis
-
-## Business Problem
-
-Some regions generate strong sales but low profit.
-
-## User Story
-
-As a Regional Manager, I want to compare sales and profitability across regions so that I can identify underperforming markets and improve resource allocation.
-
-## Acceptance Criteria
-
-### Business Analysis
-- [ ] Sales are reported by region.
-- [ ] Profit is reported by region.
-- [ ] Profit margin is calculated.
-- [ ] Loss-making regions are highlighted.
-- [ ] Regional rankings are provided.
-
-### Statistical Validation
-- [ ] Profit differences across regions are tested.
-- [ ] ANOVA results are reported.
-- [ ] Post-hoc tests identify specific regional differences.
-- [ ] Confidence intervals are provided.
-
-## Tasks
-
-### Data Analysis
-- [ ] Aggregate sales by region.
-- [ ] Aggregate profit by region.
-- [ ] Compute profit margins.
-- [ ] Rank regions by performance.
-
-### Statistical Analysis
-- [ ] Perform one-way ANOVA on regional profits.
-- [ ] Perform Tukey HSD post-hoc test.
-- [ ] Calculate 95% confidence intervals by region.
-
-### Visualisation
-- [ ] Sales by Region chart.
-- [ ] Profit by Region chart.
-- [ ] Profit Margin chart.
-- [ ] Regional comparison dashboard.
-
-### Dashboard
-- [ ] Regional KPI section.
-- [ ] Region ranking table.
-- [ ] Best-performing region highlight.
-- [ ] Worst-performing region highlight.
-
-### Executive Insight
-- [ ] Identify strongest regions.
-- [ ] Identify weakest regions.
-- [ ] Recommend opportunities for regional improvement.
-
----
-
-# User Story 3: Product Portfolio Analysis
-
-## Business Problem
-
-Not all products contribute equally to profitability.
-
-## User Story
-
-As a Product Portfolio Manager, I want to identify which product categories generate the highest profits so that I can prioritise investment in profitable products and reduce losses from underperforming categories.
-
-## Acceptance Criteria
-
-### Business Analysis
-- [ ] Sales are reported for all categories.
-- [ ] Profit is reported for all categories.
-- [ ] Top-performing categories are identified.
-- [ ] Bottom-performing categories are identified.
-- [ ] Contribution to overall profit is calculated.
-
-### Statistical Validation
-- [ ] Profit differences among categories are tested.
-- [ ] ANOVA results are reported.
-- [ ] Confidence intervals are reported.
-
-## Tasks
-
-### Data Analysis
-- [ ] Aggregate sales by category.
-- [ ] Aggregate profit by category.
-- [ ] Aggregate profit by sub-category.
-- [ ] Calculate contribution to total profit.
-
-### Statistical Analysis
-- [ ] Perform ANOVA across product categories.
-- [ ] Calculate confidence intervals for category profit.
-
-### Visualisation
-- [ ] Sales by Category chart.
-- [ ] Profit by Category chart.
-- [ ] Profit Contribution chart.
-- [ ] Top and Bottom Sub-category chart.
-
-### Dashboard
-- [ ] Product Performance section.
-- [ ] Top 10 Products table.
-- [ ] Bottom 10 Products table.
-
-### Executive Insight
-- [ ] Identify profit drivers.
-- [ ] Identify loss leaders.
-- [ ] Recommend investment priorities.
-
----
-
-# User Story 4: Customer Segment Analysis
-
-## Business Problem
-
-Different customer segments contribute differently to revenue and profit.
-
-## User Story
-
-As a Marketing Manager, I want to analyse profitability by customer segment so that I can focus marketing efforts on the most valuable customer groups.
-
-## Acceptance Criteria
-
-### Business Analysis
-- [ ] Sales are reported by customer segment.
-- [ ] Profit is reported by customer segment.
-- [ ] Segment rankings are provided.
-- [ ] Average order value is calculated.
-
-### Advanced Analytics
-- [ ] Customer segments are analysed using K-Means clustering.
-- [ ] High-value customer groups are identified.
-- [ ] Cluster profiles are documented.
-
-## Tasks
-
-### Data Analysis
-- [ ] Aggregate sales by segment.
-- [ ] Aggregate profit by segment.
-- [ ] Calculate average order value.
-- [ ] Calculate customer frequency metrics.
-
-### Machine Learning
-- [ ] Scale customer features.
-- [ ] Apply K-Means clustering.
-- [ ] Determine optimal number of clusters.
-- [ ] Profile customer clusters.
-
-### Visualisation
-- [ ] Profit by Segment chart.
-- [ ] Sales by Segment chart.
-- [ ] Cluster visualisation.
-- [ ] Customer value dashboard.
-
-### Dashboard
-- [ ] Customer Segment section.
-- [ ] Revenue KPI.
-- [ ] Profit KPI.
-- [ ] Orders KPI.
-
-### Executive Insight
-- [ ] Identify high-value customers.
-- [ ] Recommend customer targeting strategies.
-
----
-
-# User Story 5: Shipping Mode Analysis
-
-## Business Problem
-
-Delivery choices may be reducing profit through excessive shipping costs.
-
-## User Story
-
-As an Operations Manager, I want to evaluate the profitability of different shipping modes so that I can balance customer service levels with operational costs.
-
-## Acceptance Criteria
-
-### Business Analysis
-- [ ] Sales are reported by shipping mode.
-- [ ] Profit is reported by shipping mode.
-- [ ] Shipping methods are ranked.
-- [ ] Profitability differences are identified.
-
-### Statistical Validation
-- [ ] Profit differences between shipping modes are tested.
-- [ ] ANOVA results are reported.
-- [ ] Confidence intervals are provided.
-
-## Tasks
-
-### Data Analysis
-- [ ] Aggregate sales by shipping mode.
-- [ ] Aggregate profit by shipping mode.
-- [ ] Calculate average profit per order.
-
-### Statistical Analysis
-- [ ] Perform ANOVA across shipping modes.
-- [ ] Perform Tukey HSD post-hoc testing.
-- [ ] Calculate confidence intervals.
-
-### Visualisation
-- [ ] Profit by Ship Mode chart.
-- [ ] Sales by Ship Mode chart.
-- [ ] Order Count by Ship Mode chart.
-
-### Dashboard
-- [ ] Shipping Insight section.
-- [ ] Shipping KPI cards.
-- [ ] Best shipping mode highlight.
-- [ ] Least profitable shipping mode highlight.
-
-### Executive Insight
-- [ ] Recommend cost-effective shipping methods.
-- [ ] Highlight operational improvement opportunities.
-
----
-
-# User Story 6: Profit Prediction
-
-## Business Problem
-
-Management wants to identify key drivers of profitability and predict future performance.
-
-## User Story
-
-As an Executive Stakeholder, I want a predictive model that estimates profit so that I can make data-driven strategic decisions.
-
-## Acceptance Criteria
-
-- [ ] Predictive model is developed.
-- [ ] Model performance is evaluated.
-- [ ] Important features are identified.
-- [ ] Results are visualised.
-
-## Tasks
-
-### Machine Learning
-- [ ] Build Linear Regression model.
-- [ ] Build Random Forest Regressor.
-- [ ] Compare model performance.
-
-### Evaluation
-- [ ] Calculate MAE.
-- [ ] Calculate RMSE.
-- [ ] Calculate R².
-
-### Explainability
-- [ ] Compute feature importance.
-- [ ] Rank profitability drivers.
-
-### Executive Insight
-- [ ] Identify factors with greatest influence on profit.
-- [ ] Recommend actions based on model findings.
-
----
-
-# User Story 7: Profitability Classification
-
-## Business Problem
-
-Management wants to identify orders that are likely to become loss-making.
-
-## User Story
-
-As a Risk-Aware Decision Maker, I want to classify transactions as profitable or unprofitable so that I can minimise future losses.
-
-## Acceptance Criteria
-
-- [ ] Orders are classified as profit or loss.
-- [ ] Model performance is evaluated.
-- [ ] Classification metrics are reported.
-
-## Tasks
-
-### Machine Learning
-- [ ] Create target variable (Profitable vs Unprofitable).
-- [ ] Train Logistic Regression model.
-
-### Evaluation
-- [ ] Generate Confusion Matrix.
-- [ ] Calculate Accuracy.
-- [ ] Calculate Precision.
-- [ ] Calculate Recall.
-- [ ] Calculate F1 Score.
-
-### Executive Insight
-- [ ] Identify risk factors associated with loss-making transactions.
-- [ ] Recommend mitigation strategies.
+Who uses this project, what they need, and where it is delivered. Each story links to the requirement IDs in [business_requirements.md](business_requirements.md) and to the dashboard page or notebook that answers it.
+
+## Personas
+
+| Persona | Role | What they care about |
+|---|---|---|
+| **Dana**, Sales Director | Owns revenue and regional targets | Which regions and categories make money, and which lose it |
+| **Marco**, Pricing Manager | Sets discount policy | Where discounts start destroying profit |
+| **Priya**, Customer Marketing Lead | Runs retention and campaigns | Which customers are worth keeping, and how they respond to discounts |
+| **Sam**, Operations Manager | Runs shipping and fulfilment | Shipping speed by mode, and whether fast shipping costs profit |
+| **Lee**, Finance Analyst | Plans and forecasts | Trends, seasonality, and what drove profit change |
+| **Alex**, Data Analyst (maintainer) | Maintains the code | Reproducible, tested analysis they can trust and extend |
+
+## Executive overview
+
+| ID | Story | Delivered by | Requirements |
+|---|---|---|---|
+| US-01 | As Dana, I want headline sales, profit, margin and loss-making share with change versus last year, so I can see in seconds whether the business is improving. | Dashboard: Executive Summary | R-EDA-01, R-DASH-03 |
+| US-02 | As Dana, I want to filter by date, region, category and segment, so that every page answers my question about my part of the business. | Dashboard: sidebar filters | R-DASH-02 |
+| US-03 | As Dana, I want written takeaways generated from the filtered data, so I don't have to interpret every chart myself. | Dashboard: captions | R-DASH-04 |
+
+## Regions and products
+
+| ID | Story | Delivered by | Requirements |
+|---|---|---|---|
+| US-04 | As Dana, I want margin by region, state and category with uncertainty, so I only act on differences that are real. | Dashboard: Regions; Notebook 03 | R-REG-01, AC-4 |
+| US-05 | As Dana, I want to see sales share against profit share, so I can spot groups that sell a lot but earn little. | Dashboard: Regions | R-REG-02 |
+| US-06 | As Dana, I want a list of products that consistently lose money, so I can decide which to reprice, rework or drop. | Dashboard: Products; Notebook 04 | R-PROD-02, R-PROD-03 |
+| US-07 | As Dana, I want groups with too little data labelled "too few to judge", so I'm not misled by tiny samples. | Dashboard: all group tables | R-PROD-04, R-DASH-05, AC-10 |
+| US-08 | As Dana, I want to download any table as CSV, so I can share it or continue in Excel. | Dashboard: download buttons | R-DASH-06 |
+
+## Discounts
+
+| ID | Story | Delivered by | Requirements |
+|---|---|---|---|
+| US-09 | As Marco, I want profit and margin by discount level, so I can see where discounting stops paying. | Dashboard: Discounts; Notebook 02 | R-DISC-01 |
+| US-10 | As Marco, I want the discount level beyond which total profit stays negative, so I can set a maximum discount. | Dashboard: Discounts | R-DISC-02, AC-5 |
+| US-11 | As Marco, I want the discount effect separated from product mix and region, so I know discounts themselves cause the loss and it is not just the products that get discounted. | Dashboard: Discounts; Notebook 07 | R-DISC-03, AC-6 |
+
+## Customers
+
+| ID | Story | Delivered by | Requirements |
+|---|---|---|---|
+| US-12 | As Priya, I want segment comparisons with intervals, so I don't over-read small gaps between segments. | Dashboard: Customers; Notebook 05 | R-CUST-01 |
+| US-13 | As Priya, I want to know how each segment responds to discounts, so I can target promotions only where they work. | Dashboard: Customers | R-CUST-02 |
+| US-14 | As Priya, I want named behavioural clusters each with a recommended action, so I can plan a campaign per group. | Dashboard: Customers; Notebook 08 | R-CUST-03, AC-9 |
+
+## Shipping
+
+| ID | Story | Delivered by | Requirements |
+|---|---|---|---|
+| US-15 | As Sam, I want shipping time by mode at order level, so a multi-line order counts once. | Dashboard: Shipping; Notebook 06 | R-SHIP-01 |
+| US-16 | As Sam, I want to know whether expedited shipping relates to lower profit, so I can decide whether to promote it. | Dashboard: Shipping | R-SHIP-02, R-SHIP-03 |
+
+## Trends and seasonality
+
+| ID | Story | Delivered by | Requirements |
+|---|---|---|---|
+| US-17 | As Lee, I want monthly series and year-over-year growth, so I can see the trajectory. | Dashboard: Trends; Notebook 12 | R-TIME-01 |
+| US-18 | As Lee, I want to know whether seasonality is dependable, so I plan stock and staffing only around patterns that repeat. | Dashboard: Trends | R-TIME-02, AC-11 |
+| US-19 | As Lee, I want a trend estimate with an interval, so I know whether growth is genuinely positive. | Dashboard: Trends | R-TIME-03 |
+| US-20 | As Lee, I want profit change split into a sales effect and a margin effect, so I know whether we grew or got more efficient. | Dashboard: Trends | R-TIME-04 |
+
+## Statistics and models
+
+| ID | Story | Delivered by | Requirements |
+|---|---|---|---|
+| US-21 | As Alex, I want every test reported with an effect size and corrected for multiple comparisons, so conclusions don't rest on p-values alone. | Dashboard: Statistics; Notebook 07 | R-STAT-04, R-STAT-06, AC-14 |
+| US-22 | As Dana, I want a model that flags order lines likely to lose money, with honest precision and recall, so I can review risky deals before they ship. | Dashboard: Models; Notebook 10 | R-ML-05, R-ML-07, AC-8 |
+| US-23 | As Lee, I want margin predictions judged on a later period than they were trained on, so the accuracy I'm told is the accuracy I'd get in practice. | Dashboard: Models; Notebooks 09, 11 | R-ML-15, AC-7 |
+| US-24 | As Alex, I want model comparisons to show uncertainty, so I don't pick a "better" model that is only luck. | Notebook 11 | R-ML-17 |
+
+## Data trust and maintenance
+
+| ID | Story | Delivered by | Requirements |
+|---|---|---|---|
+| US-25 | As Alex, I want duplicates, missing values and bad dates reported when data loads, so I know the data is sound before analysing it. | Notebook 01 | R-DATA-01 to 04 |
+| US-26 | As Alex, I want a data dictionary that cannot silently drift from the code, so documentation stays correct. | `data_dictionary.md`, `test_data_dictionary.py` | R-DATA-05, AC-12 |
+| US-27 | As Alex, I want tests that fail if a data leak is introduced, so model results stay trustworthy. | `test_features.py` | R-ML-16, AC-13 |
+| US-28 | As Alex, I want the tests to run automatically on every push, so a broken change is caught immediately. | `.github/workflows/tests.yml` | NFR: tests |
+
+## Out of scope (stories not served)
+
+- "Forecast next year's sales" (no forecasting model is built).
+- "Tell me the best price for product X" (no pricing optimisation).
+- Multi-user logins or saved views in the dashboard.
