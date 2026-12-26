@@ -1,252 +1,210 @@
-# Superstore Performance Analytics & Business Intelligence Project
-<h1 align='center'> Project Overview </h1>
-
-The Superstore dataset contains historical sales transactions across multiple products, regions, customer segments, and shipping methods.
-
-The goal of this project is to build a Business Intelligence and Analytics solution that combines exploratory data analysis, statistical analysis, machine learning, and interactive dashboarding to support evidence-based business decision-making.
-
-The project will move beyond traditional reporting by validating business assumptions statistically and developing predictive models to uncover drivers of profitability and business performance.
-
----
-
-<h1 align='center'> Business Objectives</h1>
-
-## Strategic Objectives
-
-- Understand the relationship between discounting and profitability.
-- Identify high-performing and underperforming regions.
-- Determine which product categories and products drive profitability.
-- Evaluate customer segment performance.
-- Assess the financial impact of different shipping methods.
-- Identify statistically significant factors influencing profit.
-- Predict profitability using machine learning.
-- Discover customer segments using clustering techniques.
-
----
-
-<h1 align='center'> Stakeholders </h1>
-
-## Executive Leadership
-
-Interested in overall business performance and strategic decision-making.
-
-### Key Questions
-
-- Is the business profitable overall?
-- Which areas require intervention?
-- Where should investment be focused?
-- What are the main drivers of profitability?
-
----
-
-## Sales Management
-
-Interested in pricing and discount strategies.
-
-### Key Questions
-
-- Do discounts increase or reduce profitability?
-- At what discount levels does profitability deteriorate?
-- Which products are frequently sold at a loss?
-- Is the relationship between discount and profit statistically significant?
-
----
-
-## Regional Managers
-
-Interested in geographic performance.
-
-### Key Questions
-
-- Which regions generate the highest profit?
-- Which regions underperform?
-- How does regional performance compare across sales and profit metrics?
-
----
-
-## Product Managers
-
-Interested in product portfolio performance.
-
-### Key Questions
-
-- Which categories contribute the most profit?
-- Which sub-categories drive business performance?
-- Which products are loss-making?
-- Which products should be promoted or reviewed?
-
----
-
-## Operations Managers
-
-Interested in shipping efficiency and operational performance.
-
-### Key Questions
-
-- Which shipping modes produce the best outcomes?
-- Are expedited shipping options reducing profitability?
-- How does shipping speed influence profit?
-
----
-
-<h1 align='center'> Business Questions </h1>
-
-## Discount Strategy
-
-- Does discounting increase profitability?
-- At what discount levels does profitability deteriorate?
-- Is the relationship between discount and profit statistically significant?
-
-## Regional Performance
-
-- Which regions generate the highest sales?
-- Which regions generate the highest profit?
-- Which regions need improvement?
-
-## Product Performance
-
-- Which categories are most profitable?
-- Which sub-categories generate the highest profit?
-- Which products are consistently loss-making?
-
-## Customer Analysis
-
-- Which customer segments contribute the most profit?
-- Are some segments more responsive to discounts than others?
-
-## Shipping Analysis
-
-- Which shipping modes generate the highest profit?
-- Which shipping methods are associated with losses?
-
----
-
-<h1 align='center'>Project Scope</h1>
-
-## Included Analysis
-
-The project will analyse:
-
-- Sales
-- Profit
-- Discount
-- Quantity
-- Category
-- Sub-Category
-- Product
-- Region
-- Customer Segment
-- Ship Mode
-- Order Trends
-- Customer Behaviour
-
-## Excluded Analysis
-
-The project will not analyse:
-
-- Inventory levels
-- Supplier performance
-- Customer churn prediction
-- External market data
-- Competitor pricing
-- Supply chain optimisation
-
----
-
-# Analytical Components
-
-## Exploratory Data Analysis (EDA)
-
-- Data quality assessment
-- Missing value analysis
-- Descriptive statistics
-- Distribution analysis
-- Correlation analysis
-- Outlier detection
-
-## Business Analytics
-
-- Discount vs Profitability Analysis
-- Regional Performance Analysis
-- Product Category Analysis
-- Customer Segment Analysis
-- Shipping Performance Analysis
-
-## Statistical Analysis
-
-- Hypothesis Testing
-- Correlation Analysis
-- Statistical Significance Testing
-- Confidence-Based Business Insights
-
-## Machine Learning
-
-### Customer Segmentation
-
-- K-Means Clustering
-- Customer Group Identification
-
-### Profit Prediction
-
-- Random Forest Regression
-- Profit Estimation Model
-
-### Profitability Classification
-
-- Classification Model
-- Identification of Profitable vs Loss-Making Orders
-
----
-
-<h1 align='center'>Expected Deliverables</h1>
-
-## Documentation
-
-- Business Requirements Document
-- User Stories
-- Dashboard Wireframe
-- Findings and Recommendations
-- Technical Documentation
-- Project README
-
-## Analysis
-
-- Exploratory Data Analysis Notebook
-- Business Analysis Notebooks
-- Statistical Analysis Notebook
-- Machine Learning Notebooks
-
-## Dashboard
-
-- Streamlit Dashboard
-- Executive Summary Page
-- KPI Monitoring
-- Interactive Visualisations
-- Filterable Analytics Views
-
-## Machine Learning Outputs
-
-- Customer Segmentation Model
-- Profit Prediction Model
-- Profitability Classification Model
-
----
-
-<h1 align='center'>Success Criteria</h1>
-
-The project will be considered successful if stakeholders can:
-
-- Identify loss-making products.
-- Understand the impact of discounting on profit.
-- Compare regional performance.
-- Compare customer segment profitability.
-- Evaluate shipping effectiveness.
-- Identify important drivers of profitability.
-- Gain insights from customer segmentation.
-- Use predictive models to support decision-making.
-- Access insights through an interactive Streamlit dashboard.
-
----
-
-<h1 align='center'>Project Outcome</h1>
-The final solution will provide an end-to-end analytics workflow that progresses from exploratory analysis and business intelligence to statistical validation and machine learning, enabling stakeholders to make data-driven decisions with greater confidence.
+# Business Requirements Document: Superstore Profitability Analytics
+
+**Version 3** (supersedes v2). Describes the project as built.
+
+## Revision history
+
+| Version | Summary |
+|---|---|
+| v1 | Original requirements. |
+| v2 | Terminology fixed (order line vs order, margin definition, loss-making rule); statistical standards added (α, effect sizes). |
+| v3 | Updated to match the built project: time-based validation, leakage safeguards, uncertainty on model comparisons, multiple-testing correction, trends and seasonality, 10-page dashboard, traceable acceptance criteria. |
+
+### What changed from v2
+- Model validation is **time-based** (final year held out), not random.
+- Leakage safeguards are explicit requirements and are tested.
+- Model comparisons must report **uncertainty**, not just point scores.
+- Multiple comparisons are corrected (**Holm**), and non-independence of rows is handled (customer-clustered errors, customer resampling).
+- New requirements for trends, seasonality, products, shipping and the dashboard.
+- Acceptance criteria now have a "Verified by" column; AC-13 to AC-15 are new.
+- Eight open decisions are listed in section 14.
+
+## 1. Purpose and scope
+
+Identify where Superstore makes and loses money, why, and what to do about it. Deliver reproducible analysis (12 notebooks), a tested `src/` library, a Streamlit dashboard and documentation.
+
+**Data grain:** one row = one **order line** (a product within an order). An **order** is a set of lines sharing `order_id`.
+
+## 2. Operational definitions
+
+| Term | Definition |
+|---|---|
+| Loss-making line | `profit < 0`. Zero-profit lines are excluded from classification. |
+| Profit margin | `sum(profit) / sum(sales)`. Never an average of line margins. |
+| Consistently loss-making product | Negative total profit AND ≥ 50% of lines losing AND ≥ 5 lines. |
+| Discount deterioration threshold | Lowest discount level where total profit is negative and stays negative at all higher levels. |
+| Underperforming / outperforming | 95% bootstrap interval of margin entirely below / above the selection margin. |
+| Too few to judge | < 30 lines (groups), < 30 customers, < 30 orders; products need ≥ 5 lines; clusters need ≥ 60 customers. |
+| Behavioural cluster | Output of K-Means on RFM-style features. Distinct from the given `segment` column ("customer segment"). |
+| Dependable seasonality | Permutation p < 0.05 AND year-to-year consistency ≥ 0.5. |
+| Expedited shipping | Any ship mode other than Standard Class. |
+| Complete month | Judged from the full dataset, not the filtered view. |
+| Significance | α = 0.05, always reported with an effect size; Holm correction across families of tests. |
+
+## 3. Data requirements
+
+| ID | Requirement |
+|---|---|
+| R-DATA-01 | Load the CSV (Windows-1252 encoding) and standardise column names. |
+| R-DATA-02 | Parse dates; derive `days_to_ship` and `is_loss_making`. |
+| R-DATA-03 | Detect duplicates **ignoring `row_id`**; report the count; allow keeping them. |
+| R-DATA-04 | Validate missing values, negative shipping times and summary statistics. |
+| R-DATA-05 | A data dictionary documents every column and derived field and is checked against the code by a test. |
+
+## 4. Analysis requirements
+
+**Profitability and regions**
+
+| ID | Requirement |
+|---|---|
+| R-EDA-01 | Overall KPIs: sales, profit, margin, loss-making share, average discount. |
+| R-REG-01 | Margin by region, state and category with bootstrap intervals. |
+| R-REG-02 | Sales share vs profit share by group. |
+| R-PROD-01 | Rank products and sub-categories by profit and loss. |
+| R-PROD-02 | Identify consistently loss-making products. |
+| R-PROD-03 | Quantify loss concentration. |
+| R-PROD-04 | Products with too few lines are labelled, not ranked. |
+
+**Discounts**
+
+| ID | Requirement |
+|---|---|
+| R-DISC-01 | Profit and margin by discount level and band. |
+| R-DISC-02 | Find the deterioration threshold (definition above). |
+| R-DISC-03 | Estimate the discount effect **controlling** for category, region and segment, with customer-clustered standard errors. |
+| R-DISC-04 | Compare low vs high discount margin with intervals. |
+
+**Customers**
+
+| ID | Requirement |
+|---|---|
+| R-CUST-01 | Segment overview with intervals from customer resampling. |
+| R-CUST-02 | Segment response to discounts. |
+| R-CUST-03 | Behavioural clusters (RFM, K-Means), named and given an action. |
+
+**Shipping and time**
+
+| ID | Requirement |
+|---|---|
+| R-SHIP-01 | Order-level shipping performance by mode. |
+| R-SHIP-02 | Shipping mode vs profit relationships, with effect sizes. |
+| R-SHIP-03 | Expedited vs standard comparison (definition above). |
+| R-TIME-01 | Monthly series, year-over-year and growth. |
+| R-TIME-02 | Seasonality via permutation test and consistency measure. |
+| R-TIME-03 | Trend with block-bootstrap interval, estimated jointly with month effects. |
+| R-TIME-04 | Profit change decomposed into sales effect and margin effect. |
+
+## 5. Statistical requirements
+
+| ID | Requirement |
+|---|---|
+| R-STAT-01 | Spearman correlation as primary, with Fisher-z interval. |
+| R-STAT-02 | Kruskal-Wallis with epsilon-squared; Dunn post-hoc. |
+| R-STAT-03 | Bootstrap intervals for margins and means. |
+| R-STAT-04 | Report effect sizes with every p-value. |
+| R-STAT-05 | State assumptions and limits of each test. |
+| R-STAT-06 | Holm correction for families of comparisons. |
+| R-STAT-07 | Handle non-independence of lines within customers (clustered errors or customer resampling). |
+
+## 6. Machine learning requirements
+
+| ID | Requirement |
+|---|---|
+| R-ML-01 | Regression target: profit **margin** (primary). |
+| R-ML-02 | Models: Random Forest, HistGradientBoosting; logistic regression for loss classification. |
+| R-ML-03 | Preprocessing is inside a pipeline (no fit on test data). |
+| R-ML-04 | Order-grouped splits so lines of one order never straddle train and test. |
+| R-ML-05 | Loss classification threshold is chosen on out-of-fold or validation predictions only. |
+| R-ML-06 | History features use strictly earlier orders. Profit-derived history is a **separate feature group**, reported separately. *Proposed amendment pending evidence:* adopt it only if the improvement's CI excludes zero and is ≥ 2%. |
+| R-ML-07 | Report RMSE, MAE and R² (regression); precision, recall, F1 and PR curves (classification). |
+| R-ML-08 | Compare against a naive baseline. |
+| R-ML-15 | **Time-based validation:** the final year is the test set; expanding-window year folds for tuning. |
+| R-ML-16 | **Leakage safeguards:** no target-derived or same-order features; guarded by automated tests. |
+| R-ML-17 | **Uncertainty:** bootstrap intervals on RMSE differences and on precision/recall. |
+| R-ML-18 | Model results are saved to `outputs/model_report.json` by `scripts/train_models.py`. |
+
+## 7. Dashboard requirements
+
+| ID | Requirement |
+|---|---|
+| R-DASH-01 | Ten pages: Executive Summary, Regions, Products, Discounts, Customers, Shipping, Trends, Statistics, Models, About the data. |
+| R-DASH-02 | Global filters (date, region, category, segment) applied consistently. |
+| R-DASH-03 | KPIs show change vs the previous year. |
+| R-DASH-04 | Captions are generated from the filtered data, not hard-coded. |
+| R-DASH-05 | Groups below the minimum size show "Too few … to judge". |
+| R-DASH-06 | Tables are downloadable as CSV. |
+| R-DASH-07 | Business logic lives in `dashboard_logic.py`, separate from Streamlit, and is unit tested. |
+| R-DASH-08 | The Models page reads the saved JSON report and states that it ignores the filters. |
+
+## 8. Acceptance criteria
+
+| ID | Criterion | Verified by |
+|---|---|---|
+| AC-1 | Cleaning reports duplicates ignoring `row_id`. | Tests, notebook 01 |
+| AC-2 | Margin is always a ratio of sums. | Tests |
+| AC-3 | Loss-making and zero-profit lines handled as defined. | Tests |
+| AC-4 | Region and category results carry bootstrap intervals. | Notebooks 03–04, dashboard |
+| AC-5 | Discount threshold follows the definition. | Tests, notebook 02 |
+| AC-6 | Controlled discount effect reported with clustered errors. | Notebooks 02, 07 |
+| AC-7 | Model comparison uses the later period and reports intervals. | Notebooks 09–11 |
+| AC-8 | Loss classifier threshold chosen without test data, with precision/recall intervals. | Notebook 10 |
+| AC-9 | Clusters are named and actionable. | Notebook 08 |
+| AC-10 | Small groups are never labelled under/outperforming. | Dashboard tests |
+| AC-11 | Seasonality rule applied as defined. | Notebook 12, tests |
+| AC-12 | Data dictionary matches the code. | `test_data_dictionary.py` |
+| AC-13 | Leakage tests pass (and fail when a leak is introduced). | `test_features.py` |
+| AC-14 | Holm correction applied to test families. | Notebook 07, tests |
+| AC-15 | Dashboard logic tested without Streamlit; all 10 pages render on real data. | Tests, manual check |
+
+## 9. Traceability
+
+| Requirement group | Notebook | Library module | Dashboard page |
+|---|---|---|---|
+| R-DATA | 01 | `data_processing` | About the data |
+| R-DISC | 02 | `analysis` | Discounts |
+| R-REG | 03 | `analysis` | Regions |
+| R-PROD | 04 | `analysis` | Products |
+| R-CUST | 05, 08 | `analysis` | Customers |
+| R-SHIP | 06 | `analysis` | Shipping |
+| R-STAT | 07 | `analysis` | Statistics |
+| R-ML | 09, 10, 11 | `modeling`, `features`, `model_reports` | Models |
+| R-TIME | 12 | `analysis` | Trends |
+| R-DASH | n/a | `dashboard_logic`, `visualisations` | All |
+
+## 10. Deliverables
+
+| Deliverable | Status |
+|---|---|
+| Notebooks 01–12 | Built; run on real data to confirm results |
+| `src/` library | Built, 130 tests passing (on synthetic data) |
+| Streamlit dashboard (10 pages) | Built; Executive Summary confirmed on real data |
+| `scripts/train_models.py` and `model_report.json` | Built; run on real data |
+| README, requirements, data dictionary, this BRD | Done |
+
+## 11. Non-functional requirements
+
+- Reproducible: pinned minimum versions in `requirements.txt`; fixed random seeds.
+- Tests runnable with `python -m pytest`; tests fail on any warning.
+- Currency shown consistently; no hard-coded findings in captions.
+- Notebooks run top to bottom without manual edits.
+
+## 12. Assumptions and limits
+
+- Data covers 2014–2017; results describe the past and are not forecasts.
+- Rows are not independent (customers repeat); handled per R-STAT-07.
+- Correlation and model results are associations, not causal effects.
+
+## 13. Out of scope
+
+Forecasting, pricing optimisation, deployment to production, external data, user authentication.
+
+## 14. Open decisions
+
+1. **R-ML-06 amendment:** adopt profit-derived history features only if the evidence rule is met.
+2. **Benchmarks:** R² = 0.30; recall and precision 0.60.
+3. **Promote/review cut-offs** for products and clusters.
+4. **Minimum sizes** (30 / 5 / 60) are working values.
+5. **Practical segment gap:** 1 percentage point per +10 points of discount.
+6. **Expedited** = any mode other than Standard Class.
+7. **Seasonality rule:** p < 0.05 and consistency ≥ 0.5.
+8. **Currency** and its display.
