@@ -181,3 +181,43 @@ def load_raw(csv_path, url=None):
         return read_raw_table(url), "database"
 
     return load_data(csv_path), "csv"
+
+
+def load_raw_safely(csv_path, url=None):
+    """
+    Like ``load_raw``, but a database problem falls back to the CSV.
+
+    A dashboard that cannot reach its database should still open, and say so,
+    rather than show an error page. The fallback is never silent: the third
+    value explains what happened.
+
+    Returns
+    -------
+    (pd.DataFrame, str, str or None)
+        The raw data, its source (``"database"`` or ``"csv"``), and a notice
+        when the database was wanted but could not be used. Any password in
+        the notice is hidden.
+    """
+    if not url:
+        df, source = load_raw(csv_path)
+        return df, source, None
+
+    try:
+        df, source = load_raw(csv_path, url)
+        return df, source, None
+    except Exception as error:
+        # Never show the password, even if an error message quotes the address.
+        reason = str(error).replace(url, describe_url(url))
+        notice = f"The database could not be used, so the CSV file is shown instead. {reason}"
+
+    df, source = load_raw(csv_path)
+
+    return df, source, notice
+
+
+def describe_source(source, url=None, csv_name="superstore.csv"):
+    """One line saying where the data came from, with no password."""
+    if source == "database" and url:
+        return f"Database table `{TABLE_NAME}` at {describe_url(url)}"
+
+    return f"CSV file `{csv_name}`"

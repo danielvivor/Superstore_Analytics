@@ -60,7 +60,8 @@ from dashboard_logic import (  # noqa: E402
     statistics_overview,
     trend_overview
 )
-from data_processing import clean_data, load_data  # noqa: E402
+from data_processing import clean_data  # noqa: E402
+from database import describe_source, get_database_url, load_raw_safely  # noqa: E402
 from model_reports import describe_model_report, load_model_report  # noqa: E402
 from visualisations import (  # noqa: E402
     plot_cluster_profile,
@@ -96,9 +97,17 @@ st.set_page_config(
 # ----------------------------------------------------------------------
 
 @st.cache_data(show_spinner="Loading data...")
-def get_data(path):
-    """Load and clean the dataset once per session."""
-    return clean_data(load_data(path), verbose=False)
+def get_data(path, url=None):
+    """
+    Load and clean the dataset once per session.
+
+    Reads from the database when a URL is given, otherwise from the CSV.
+    Returns the cleaned data, where it came from, and a notice if the
+    database was wanted but could not be used.
+    """
+    raw, source, notice = load_raw_safely(path, url)
+
+    return clean_data(raw, verbose=False), source, notice
 
 
 def sidebar_filters(df):
@@ -1179,6 +1188,8 @@ The figures here are the full dataset; the sidebar filters do not apply to this 
 
     st.dataframe(dataset_overview(all_data), hide_index=True)
 
+    st.caption("Data source: " + describe_source(DATA_SOURCE["source"], DATA_SOURCE["url"], DATA_PATH.name))
+
     st.markdown(
         """
 **Limits to keep in mind.** The data has no cost or shipping-cost information, covers a single historical
@@ -1186,6 +1197,9 @@ period, and shows association rather than cause. Each analysis notebook states i
         """
     )
 
+
+# Where the data came from this run; filled in by main() and shown on the About page.
+DATA_SOURCE = {"source": "csv", "url": None}
 
 PAGES = {
     "Executive Summary": page_executive_summary,
@@ -1206,14 +1220,27 @@ PAGES = {
 # ----------------------------------------------------------------------
 
 def main():
-    if not DATA_PATH.exists():
+    database_url = get_database_url()
+
+    if database_url is None and not DATA_PATH.exists():
         st.error(
             f"Data file not found at {DATA_PATH}. "
             "Place the Superstore CSV at data/superstore.csv and rerun."
         )
         st.stop()
 
-    data = get_data(str(DATA_PATH))
+    try:
+        data, source, notice = get_data(str(DATA_PATH), database_url)
+    except FileNotFoundError:
+        st.error(
+            "The database could not be used and the CSV file is missing. "
+            f"Check DATABASE_URL, or place the Superstore CSV at {DATA_PATH}."
+        )
+        st.stop()
+    DATA_SOURCE.update(source=source, url=database_url)
+
+    if notice:
+        st.warning(notice)
 
     st.title("📊 Superstore Analytics Dashboard")
 

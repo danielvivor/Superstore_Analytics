@@ -10,9 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from data_processing import clean_data, load_data  # noqa: E402
 from database import (  # noqa: E402
+    describe_source,
     describe_url,
     get_database_url,
     load_raw,
+    load_raw_safely,
     normalise_url,
     read_raw_table,
     write_raw_table,
@@ -150,3 +152,76 @@ def test_unsafe_table_names_are_rejected():
         except ValueError:
             continue
         raise AssertionError(f"table name {bad!r} should have been rejected")
+
+
+# ----------------------------------------------------------------------
+# Falling back to the CSV
+# ----------------------------------------------------------------------
+
+def test_safe_loader_uses_the_csv_without_a_url():
+    csv, _ = _paths()
+    df, source, notice = load_raw_safely(csv)
+
+    assert (source, notice, len(df)) == ("csv", None, 3)
+
+
+def test_safe_loader_uses_the_database_when_it_works():
+    csv, url = _paths()
+    write_raw_table(load_data(csv), url)
+
+    df, source, notice = load_raw_safely(csv, url)
+
+    assert (source, notice, len(df)) == ("database", None, 3)
+
+
+def test_safe_loader_falls_back_and_says_so_when_the_table_is_missing():
+    csv, url = _paths()  # database file exists but holds no table
+
+    df, source, notice = load_raw_safely(csv, url)
+
+    assert source == "csv"
+    assert len(df) == 3
+    assert "CSV file is shown instead" in notice
+
+
+def test_safe_loader_falls_back_when_the_database_cannot_be_opened():
+    csv, _ = _paths()
+
+    df, source, notice = load_raw_safely(csv, "sqlite:////no/such/folder/x.db")
+
+    assert source == "csv"
+    assert notice
+
+
+def test_fallback_notice_never_contains_the_password(monkeypatch):
+    import database
+
+    csv, _ = _paths()
+    url = "postgresql://user:hunter2@localhost:5432/db"
+
+    def broken(_url, table=database.TABLE_NAME):
+        raise RuntimeError(f"connection to {_url} refused")
+
+    monkeypatch.setattr(database, "read_raw_table", broken)
+
+    _, source, notice = database.load_raw_safely(csv, url)
+
+    assert source == "csv"
+    assert "hunter2" not in notice
+    assert "user" in notice
+
+
+def test_missing_csv_with_a_broken_database_still_raises():
+    try:
+        load_raw_safely(Path(tempfile.mkdtemp()) / "none.csv", "sqlite:////no/such/folder/x.db")
+    except FileNotFoundError:
+        return
+    raise AssertionError("expected FileNotFoundError when neither source works")
+
+
+def test_source_description_hides_the_password():
+    text = describe_source("database", "postgresql://user:hunter2@localhost/db")
+
+    assert "hunter2" not in text
+    assert "superstore_raw" in text
+    assert "CSV" in describe_source("csv")
