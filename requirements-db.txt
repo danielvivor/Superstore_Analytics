@@ -1,0 +1,4 @@
+# Only needed to read from or write to PostgreSQL. The project runs from the CSV without these.
+-r requirements.txt
+sqlalchemy>=2.0
+psycopg[binary]>=3.1
