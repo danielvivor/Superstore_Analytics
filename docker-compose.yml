@@ -1,0 +1,29 @@
+# A local PostgreSQL for the optional database feature (see docs/database.md).
+#
+#   docker compose up -d      start it
+#   docker compose down       stop it (data stays in the volume)
+#   docker compose down -v    stop it and delete the data
+#
+# Credentials are for local development only. Change them through a .env file
+# (copy .env.example to .env) if you like.
+
+services:
+  db:
+    image: postgres:16
+    container_name: superstore-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-superstore}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-superstore}
+      POSTGRES_DB: ${POSTGRES_DB:-superstore}
+    ports:
+      - "127.0.0.1:5432:5432"   # reachable from this computer only
+    volumes:
+      - superstore_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-superstore} -d ${POSTGRES_DB:-superstore}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  superstore_pgdata:

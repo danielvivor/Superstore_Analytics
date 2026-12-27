@@ -19,3 +19,4 @@ outputs/*.csv
 # reads it from the repository. If you decide not to publish the file, add
 # "data/superstore.csv" here and see docs/deployment.md.
 
+.env.sh
