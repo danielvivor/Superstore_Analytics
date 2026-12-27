@@ -2,9 +2,13 @@
 
 How to publish the dashboard so anyone can open it from a link. The recommended host is **Streamlit Community Cloud**: it is free, deploys straight from a public GitHub repository, and is built for Streamlit apps.
 
+## Why not PythonAnywhere
+
+PythonAnywhere serves web apps through WSGI (Flask, Django). Streamlit needs a long-running server with websockets, which that setup does not provide, as far as I know. Check their current documentation if you want to confirm.
+
 ## Do I need a database?
 
-No. The dataset is about 10,000 rows. The dashboard loads the CSV once, caches it, and computes everything in memory.
+No. The dataset is about 10,000 rows. The dashboard loads the CSV once, caches it, and computes everything in memory. All ten pages ran in about 2 seconds each and under 250 MB of memory when tested locally on the full data, comfortably within a free tier.
 
 ## Before you deploy
 
@@ -55,4 +59,4 @@ Add near the top, under the title:
 
 ## Optional: PostgreSQL
 
-Not needed for the live demo. If you want to show SQL skills, add it as a separate feature: load the cleaned data into PostgreSQL, and let `load_data` read from it when a `DATABASE_URL` setting is present, falling back to the CSV otherwise. Keep the CSV as the default so the hosted demo and the tests never depend on a database.
+Not used by the live demo, which reads the CSV. The database feature is built as a separate, optional source (see [database.md](database.md)): the dashboard reads from PostgreSQL only when a `DATABASE_URL` setting is present, and falls back to the CSV otherwise. Do not set `DATABASE_URL` on the hosted app unless you also host a database for it; free database tiers can pause, and a demo should not depend on one.

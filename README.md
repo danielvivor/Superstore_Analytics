@@ -126,6 +126,10 @@ The headline results, with intervals and caveats, are in the **Key findings** ce
 
 The Superstore dataset is a sample dataset originally distributed with Tableau and widely available online. Add your chosen licence for the code here.
 
+## Optional: PostgreSQL
+
+The project runs from the CSV by default. To read the data from PostgreSQL instead, load it with `python scripts/load_database.py` and set `DATABASE_URL`; the dashboard then uses the database and says so on the About page. If the database is unavailable it falls back to the CSV with a visible warning. Setup, Docker option and troubleshooting: [docs/database.md](docs/database.md).
+
 ## Author
 
-[Your name] · [LinkedIn or portfolio link]
+[Daniel Vivor] · [LinkedIn or portfolio link]

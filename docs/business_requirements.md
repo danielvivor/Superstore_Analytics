@@ -50,6 +50,7 @@ Identify where Superstore makes and loses money, why, and what to do about it. D
 | R-DATA-03 | Detect duplicates **ignoring `row_id`**; report the count; allow keeping them. |
 | R-DATA-04 | Validate missing values, negative shipping times and summary statistics. |
 | R-DATA-05 | A data dictionary documents every column and derived field and is checked against the code by a test. |
+| R-DATA-06 | **Optional database source.** When `DATABASE_URL` is set, the raw order lines are read from a PostgreSQL table instead of the CSV; the cleaned data must be identical either way. If the database cannot be used the dashboard falls back to the CSV and says so. The CSV remains the default. |
 
 ## 4. Analysis requirements
 
@@ -155,6 +156,7 @@ Identify where Superstore makes and loses money, why, and what to do about it. D
 | AC-13 | Leakage tests pass (and fail when a leak is introduced). | `test_features.py` |
 | AC-14 | Holm correction applied to test families. | Notebook 07, tests |
 | AC-15 | Dashboard logic tested without Streamlit; all 10 pages render on real data. | Tests, manual check |
+| AC-16 | Data cleaned from the database equals data cleaned from the CSV; a database failure falls back to the CSV with a visible notice and no password shown. | `test_database.py` |
 
 ## 9. Traceability
 
@@ -176,6 +178,7 @@ Identify where Superstore makes and loses money, why, and what to do about it. D
 | Deliverable | Status |
 |---|---|
 | Notebooks 01–12 | Built; run on real data to confirm results |
+| Optional PostgreSQL source (`database.py`, `load_database.py`, `docker-compose.yml`) | Built; logic tested on SQLite, PostgreSQL connection checked by hand |
 | `src/` library | Built, 130 tests passing (on synthetic data) |
 | Streamlit dashboard (10 pages) | Built; Executive Summary confirmed on real data |
 | `scripts/train_models.py` and `model_report.json` | Built; run on real data |

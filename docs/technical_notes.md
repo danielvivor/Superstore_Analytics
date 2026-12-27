@@ -5,7 +5,7 @@ Architecture, how to run things, and the reasoning behind the main design choice
 ## Structure
 
 ```
-data/                  superstore.csv (not committed)
+data/                  superstore.csv
 notebooks/             01 to 12, one question per notebook
 src/
   data_processing.py   load, clean, validate
@@ -15,8 +15,10 @@ src/
   model_reports.py     run, save, load and describe the model report
   visualisations.py    shared plotting functions
   dashboard_logic.py   everything the dashboard calculates (no Streamlit)
+  database.py          optional PostgreSQL source (falls back to the CSV)
 scripts/train_models.py  writes outputs/model_report.json
 streamlit_app.py       thin display layer
+docker-compose.yml     optional local PostgreSQL
 tests/                 unit tests
 docs/                  requirements, stories, design, data dictionary
 ```
@@ -24,7 +26,7 @@ docs/                  requirements, stories, design, data dictionary
 ## Data flow
 
 ```
-CSV -> load_data -> clean_data -> validate_data
+CSV (or PostgreSQL table, if DATABASE_URL is set) -> load_raw -> clean_data -> validate_data
                          |
         +----------------+------------------+
         v                v                  v
@@ -44,6 +46,10 @@ pip install -r requirements-dev.txt
 python -m pytest                       # run the tests
 python scripts/train_models.py         # writes outputs/model_report.json
 streamlit run streamlit_app.py         # start the dashboard
+
+# Optional: read from PostgreSQL instead of the CSV (docs/database.md)
+pip install -r requirements-db.txt
+python scripts/load_database.py        # needs DATABASE_URL
 ```
 
 Place the dataset at `data/superstore.csv`. Notebooks run top to bottom from the `notebooks/` folder. Commit `outputs/model_report.json` so the Models page works for anyone who clones the repo.
@@ -66,6 +72,9 @@ Place the dataset at `data/superstore.csv`. Notebooks run top to bottom from the
 | Dependable seasonality needs p < 0.05 and consistency ≥ 0.5 | A pattern can be significant overall but not repeat across years. |
 | Minimum group sizes before labelling | A 3-line group produced a very narrow interval and was wrongly called "underperforming". |
 | `dashboard_logic.py` separate from Streamlit | The logic can be tested without a browser. |
+| Database holds the raw CSV rows, cleaning stays in pandas | One cleaning pipeline for both sources, so results cannot differ. A test checks the cleaned data is identical. |
+| Database is optional, with a visible fallback to the CSV | The hosted demo and CI never depend on a server. |
+| Database logic is tested on SQLite | Same code path, no server needed in CI; only the one `create_engine` call is PostgreSQL-specific. |
 | Statistics implemented with numpy/scipy | Avoids heavier dependencies (e.g. statsmodels) for a few functions. |
 
 ## Testing
